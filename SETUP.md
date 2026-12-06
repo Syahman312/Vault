@@ -4,10 +4,10 @@ Vault has three parts, all in your own accounts:
 
 ```
 iPhone / iPad / Poco / PC  (PWA on GitHub Pages)
-        │ HTTPS POST, app key in the body
+        │ HTTPS POST, Google sign-in token in the body
         ▼
 Apps Script "Vault bridge" (your Google account)
-        ├── Sheet  "Vault Data"         index: Documents, Categories, People, Reminders, Shares, _Log, _Deleted
+        ├── Sheet  "Vault Data"         index: Documents, Categories, People, Reminders, Shares, Members, _Log, _Deleted
         ├── Drive  Vault/<Category>/<Year>/   the files
         ├── Drive  Vault/Backups/        daily JSON (last 30)
         ├── Drive  Vault/_Trash/         deleted files, purged after 30 days
@@ -31,32 +31,32 @@ Allow about 15 minutes. Do the steps in order.
 4. Pick **`setup`** in the function dropdown → **Run**.
    - Google asks for permission → choose your account → *Advanced* → *Go to Vault bridge (unsafe)* → **Allow**.
      ("Unsafe" only means you wrote the script yourself and Google has not reviewed it.)
-   - Open **Execution log**. Copy both keys somewhere safe (a password manager):
-     - **APP KEY** (48 characters): what your devices use. Full access.
-     - **LINK KEY** (32 characters): read-only, for Garage / Ledger / Flow.
+   - Open **Execution log**. Copy the **LINK KEY** (32 characters, read-only, for Garage / Ledger / Flow) somewhere safe.
+   - `setup` adds a **Members** tab with your own Google account as owner. Devices sign in with Google; only accounts on
+     this tab (with **Active** = `TRUE`) get in. Add family members as new rows: **Email**, **Name**, **Role**, **Active**.
+     Set Active to `FALSE` to cut someone off (takes effect within 10 minutes).
    - `setup` also adds the tabs to the Sheet (or creates it), the Drive folders, the "Vault" calendar and three triggers
-     (daily 03:00 job, hourly share revoker, Sheet onEdit). It is safe to run again; it only adds what is missing and never changes the key.
+     (daily 03:00 job, hourly share revoker, Sheet onEdit). It is safe to run again; it only adds what is missing and never changes the link key.
 5. **Deploy** → **New deployment** → type **Web app**
    - Description: `Vault bridge`
    - Execute as: **Me**
    - Who has access: **Anyone**
    - **Deploy** → copy the **Web app URL** (ends in `/exec`).
 
-> **Why "Anyone"?** The app on your phone is not signed in to Google, so the URL has to be reachable.
-> Every request still needs the 48-character app key. The key is checked by SHA-256 compare, there is a rate limit,
-> and after **10 wrong keys the bridge locks itself** until you run `unlock` in the editor.
+> **Why "Anyone"?** The URL has to be reachable from the app. Every request still needs a fresh Google sign-in token
+> for an account on the **Members** tab; the bridge checks it with Google. The only other way in is the read-only
+> link key, and after **10 wrong link keys the bridge locks itself** until you run `unlock` in the editor.
 
 ### Updating the bridge later
-Paste the new code → **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**.
+Paste the new code (and `appsscript.json` if it changed) → run **`setup`** once (it adds new tabs and asks for any new permission) → **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**.
 The URL stays the same. (Do *not* use "New deployment", which gives you a new URL.)
 
 ### Editor functions
 | Function | Use it when |
 |---|---|
 | `setup` | First time, or **Run checks** says a tab, folder or trigger is missing |
-| `rotateKey` | You lost the app key or think it leaked. Prints a new one; the old one stops working at once |
 | `rotateLinkKey` | A linked app's key leaked |
-| `unlock` | The bridge locked after 10 wrong keys (run `rotateKey` too if that wasn't you) |
+| `unlock` | The bridge locked after 10 wrong link keys (run `rotateLinkKey` too if that wasn't you) |
 | `dailyJob` / `hourlyJob` | Run by hand to test backups, trash purge, share revoke |
 
 ---
@@ -84,7 +84,7 @@ Open the Pages URL, then:
 | **PC** | Chrome / Edge → install icon in the address bar (or ⋮ → *Install Vault*) |
 
 On first open:
-1. Paste the **Web app URL** and the **APP KEY** → **Connect**.
+1. Paste the **Web app URL** → **Next** → **Sign in with Google** (an account on the Members tab).
 2. Create a **6-digit PIN** (asked on every open and after 5 min idle; change it in Settings).
 3. Say **yes** to Face ID / fingerprint if offered.
 
@@ -93,9 +93,9 @@ On first open:
 - **iPad / Android tablet**: wider cards in portrait. In landscape you get a side bar, the file preview next to the details, and a two-column Add form.
 - **PC**: side bar and two-column layouts. **Drag files** onto the window or **paste** an image (Ctrl/⌘+V) to add them. Keyboard: `/` search · `n` add · `b` browse · `e` expiring · `s` settings · `Esc` back.
 
-Setting up another device? On one that's already connected, open **Settings → View app key**. It asks for your PIN or Face ID, then shows the key and bridge URL with Copy buttons. Every hidden field in the app has a 👁 button so you can check what you typed.
+Each device keeps a full copy of the index, so it opens and works **offline**. Changes made offline wait in a queue and upload when the device is back online. Google sign-in renews itself quietly; if it can't, a **Sign in** button appears and your local data stays put.
 
-Each device keeps its own PIN. Forgot it? Tap **Forgot PIN?** and enter the app key to set a new one.
+Each device keeps its own PIN. Forgot it? Tap **Forgot PIN?** and sign in with Google to set a new one. **Settings → Signed in → Sign out** removes the account and the local copy from that device.
 
 ---
 
@@ -104,8 +104,8 @@ Each device keeps its own PIN. Forgot it? Tap **Forgot PIN?** and enter the app 
 **Settings → Run checks**. Everything should be ✓:
 
 - This device: bridge URL format, online, IndexedDB, Web Crypto, service worker, persistent storage, PIN, pending uploads
-- Bridge: reachable + key valid (with response time)
-- Server: Sheet opens, all tabs present, Drive root, category folders, "Vault" calendar, triggers, backup within 48 h, expired shares revoked, failed key attempts
+- Bridge: reachable + signed in (with response time)
+- Server: Sheet opens, all tabs present, Drive root, category folders, "Vault" calendar, triggers, backup within 48 h, expired shares revoked, failed link-key attempts
 
 A fresh install shows **Backup in last 48 h ✗** until the first nightly run. Tap **Settings → Backup now** to clear it.
 
@@ -172,12 +172,12 @@ Import merges: rows with a newer `Updated` win, and a safety backup is taken fir
 
 ## 7. Security notes (what this protects, honestly)
 
-- **The app key is the real secret.** It lives in the browser storage of each installed device. Anyone with the key *and* the URL can use the bridge. Rotate it if a device is lost.
+- **Access is your Google account plus the Members tab.** A lost device: set its owner to Active `FALSE` (or sign out of Google on it). The link key only reads; rotate it with `rotateLinkKey` if it leaks.
 - **PIN and Face ID are a screen lock**, not encryption. They stop someone picking up your unlocked phone. WebAuthn is checked on the device only.
 - The app blurs when switched away from (app-switcher snapshot), never caches bridge responses in the service worker, and keeps opened files only in memory unless you turn on *Keep opened files on this device*.
 - Document numbers are masked (first character plus last 4). Press and hold, or use 👁, to reveal for 15 s. **Copy** clears the clipboard after 60 s (best effort; iOS may block the clear if the app is in the background).
 - **Share links** make one Drive file "anyone with the link can view". They are logged in `_Log` and the `Shares` tab, and the hourly trigger revokes them after 24 h. You can also revoke from Settings → Active share links.
-- CSP allows network requests only to `script.google.com` / `script.googleusercontent.com` (where Apps Script redirects its responses). No fonts, CDNs or analytics.
+- CSP allows network requests only to `script.google.com` / `script.googleusercontent.com` (where Apps Script redirects its responses) and `accounts.google.com` (Google sign-in). No fonts, CDNs or analytics.
 
 ---
 
@@ -186,7 +186,8 @@ Import merges: rows with a newer `Updated` win, and a safety backup is taken fir
 | Symptom | Fix |
 |---|---|
 | "Bridge returned non-JSON" | Deployment access isn't **Anyone**, or you used the editor's test URL instead of `/exec` |
-| "Wrong app key" | Re-paste the key. Ten wrong tries locks the bridge → run `unlock` |
+| "Not on the Vault Members list" | Add that Google account to the **Members** tab with Active `TRUE`, then sign in again |
+| "Sign in again to sync" | Tap **Sign in**. Pop-ups blocked? Allow them for the app's site |
 | "Run setup() first" | You deployed before running `setup` |
 | Upload stalls | Files over 4 MB upload in 3 MB chunks; a weak signal retries automatically. The limit is 20 MB per file |
 | No calendar events | Run checks → Calendar ✓? Then Settings → **Rebuild calendar reminders** |

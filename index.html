@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src https://script.google.com https://script.googleusercontent.com; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' blob: data:; connect-src https://script.google.com https://script.googleusercontent.com https://accounts.google.com; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'">
 <meta name="theme-color" content="#0B0B0C">
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -346,8 +346,6 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
 .pw > .eye{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;color:var(--muted)}
 .pw > .eye.on{color:var(--accent)}
 .pw > .eye svg{width:20px;height:20px}
-.keybox{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:15px;letter-spacing:.04em;line-height:1.6;overflow-wrap:anywhere;word-break:break-all;background:var(--bg);border:1px solid var(--line2);border-radius:12px;padding:12px 14px;margin-top:8px;user-select:all;-webkit-user-select:all}
-.keybox.masked{color:var(--muted);user-select:none;-webkit-user-select:none}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition:none!important}}
 </style>
 </head>
@@ -380,7 +378,7 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
    7 browse · 8 document · 9 expiring · 10 add/edit/renew · 11 scan/pdf
    12 viewer · 13 settings · 14 lock · 15 linked apps · 16 boot
    ========================================================================== */
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '2.0.0';
 
 /* ============================== 1. utils ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -549,13 +547,14 @@ const Crypto = {
 
 /* ============================== 4. api / sync ============================== */
 const S = {
-  url: '', key: '', docs: {}, cats: [], people: [], meta: {}, since: '', outbox: [],
+  url: '', session: null, docs: {}, cats: [], people: [], meta: {}, since: '', outbox: [],
   lastSync: 0, syncing: false, syncErr: '', retryIn: 0, encKey: null, form: null, files: new Map(),
   ui: LS.get('ui', { browse: { cat: '', owner: '', status: 'live', tag: '', year: '', sort: 'expiry', view: 'list' } }),
 };
 class ApiError extends Error { constructor(code, detail) { super(code); this.code = code; this.detail = detail; } }
 const ERRORS = {
-  unauthorized: 'Wrong app key.', locked: 'Bridge locked after too many wrong keys. Run unlock() in Apps Script.',
+  unauthorized: 'Wrong key.', locked: 'Link key locked after too many wrong tries. Run unlock() in Apps Script.',
+  auth: 'Sign in again to sync. Your data on this device is safe.', not_member: 'This Google account is not on the Vault Members list.',
   rate_limited: 'Too many requests — wait a minute.', not_setup: 'Run setup() in the Apps Script editor first.',
   busy: 'Bridge is busy, retrying…', network: 'Offline or bridge unreachable.', too_large: 'File is larger than 20 MB.',
   encrypted_file: 'Encrypted files cannot be shared by link — use "Share file" instead.', timeout: 'The bridge took too long.',
@@ -564,13 +563,16 @@ const errText = e => ERRORS[e && e.code] || (e && (e.detail || e.message)) || 'S
 
 async function api(action, payload = {}, { timeout = 90000, url, key } = {}) {
   const target = url || S.url; if (!target) throw new ApiError('no_url');
+  if (!url && !navigator.onLine) throw new ApiError('network');
+  const cred = url ? { key } : { token: await freshToken() };
+  if (!url && !cred.token) throw new ApiError('auth');
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), timeout);
   let res;
   try {
     res = await fetch(target, {
       method: 'POST', redirect: 'follow', signal: ctrl.signal, cache: 'no-store', credentials: 'omit',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(Object.assign({}, payload, { action, key: key || S.key, appUrl: url ? undefined : location.origin + location.pathname })),
+      body: JSON.stringify(Object.assign({}, payload, cred, { action, appUrl: url ? undefined : location.origin + location.pathname })),
     });
   } catch (e) { throw new ApiError(e.name === 'AbortError' ? 'timeout' : 'network'); }
   finally { clearTimeout(t); }
@@ -626,6 +628,8 @@ async function sync({ full = false, quiet = true } = {}) {
   } catch (e) {
     S.syncErr = errText(e);
     if (isNetErr(e)) scheduleRetry();
+    else if (e.code === 'not_member') { await wipeLocal(); S.docs = {}; S.outbox = []; S.since = ''; showSignin(errText(e), afterBootSignin); }
+    else if (e.code === 'auth') toast(S.syncErr, { error: true, action: 'Sign in', onAction: () => showSignin('', () => Lock.unlocked(), () => Lock.unlocked()) });
     else if (!quiet || ['unauthorized', 'locked', 'not_setup'].includes(e.code)) toast(S.syncErr, { error: true });
   } finally { S.syncing = false; setSyncDot(); }
 }
@@ -1154,46 +1158,6 @@ function watchPasswordFields() {
   }).observe(document.body, { childList: true, subtree: true });
 }
 
-/* ---- Settings → View app key (PIN / Face ID first) ---- */
-async function confirmIdentity() {
-  const c = Lock.cfg() || {};
-  if (c.bio && await Lock.bioCheck()) return true; // else fall back to the PIN
-  if (!c.hash) return true;
-  if (c.until && Date.now() < c.until) { toast('Too many wrong PINs — try again later', { error: true }); return false; }
-  const pin = await askText('Confirm it’s you', { label: 'PIN', type: 'password', inputmode: 'numeric', ok: 'Continue', note: 'Enter your 6-digit Vault PIN to view the app key.' });
-  if (pin === null) return false;
-  if (await Lock.hashPin(pin.trim(), c.salt) === c.hash) { Lock.save({ fails: 0, until: 0 }); return true; }
-  Lock.fail();
-  toast('Wrong PIN', { error: true }); return false;
-}
-async function viewAppKey() {
-  if (!S.key) return toast('No key saved on this device', { error: true });
-  if (!await confirmIdentity()) return;
-  const key = S.key;
-  const masked = key.slice(0, 4) + ' ' + '•'.repeat(8) + ' … ' + '•'.repeat(8) + ' ' + key.slice(-4);
-  const grouped = key.replace(/(.{4})/g, '$1 ').trim();
-  const s = sheet(`<h2>App key</h2>
-    <p class="small muted">Paste this with the bridge URL on a new device. Anyone with both can open your vault — don't send it in chats or screenshots.</p>
-    <div class="tiny muted" style="margin-top:12px">Key · ${key.length} characters</div>
-    <div class="keybox masked" id="kBox">${esc(masked)}</div>
-    <div class="btns" style="margin-top:10px"><button class="btn" id="kShow">👁 Show</button><button class="btn" id="kCopy">Copy key</button></div>
-    <div class="tiny muted" style="margin-top:16px">Bridge URL</div>
-    <div class="keybox" style="font-size:13px">${esc(S.url)}</div>
-    <button class="btn block" style="margin-top:10px" id="kCopyUrl">Copy URL</button>
-    <p class="tiny dim" style="margin-top:12px">Lost or leaked? Run <b>rotateKey</b> in Apps Script for a new one, then reconnect each device.</p>
-    <button class="btn ghost block" style="margin-top:6px" data-close>Close</button>`,
-    { focus: false, onClose: () => { clearTimeout(hideT); clearTimeout(closeT); } });
-  let hideT = null;
-  const closeT = setTimeout(() => s.close(), 120000); // never leave it on screen
-  const box = $('#kBox', s.el), btn = $('#kShow', s.el);
-  const hide = () => { box.textContent = masked; box.classList.add('masked'); btn.textContent = '👁 Show'; clearTimeout(hideT); };
-  btn.onclick = () => {
-    if (box.classList.contains('masked')) { box.textContent = grouped; box.classList.remove('masked'); btn.textContent = 'Hide'; clearTimeout(hideT); hideT = setTimeout(hide, 30000); }
-    else hide();
-  };
-  $('#kCopy', s.el).onclick = () => copySecret(key);
-  $('#kCopyUrl', s.el).onclick = () => navigator.clipboard.writeText(S.url).then(() => toast('URL copied')).catch(() => toast('Copy not allowed here', { error: true }));
-}
 async function copySecret(v) {
   try {
     await navigator.clipboard.writeText(v);
@@ -1726,10 +1690,10 @@ function viewSettings() {
   return `${topBar('Settings')}<div class="setcols">
   <div class="section" style="margin-top:0"><div class="hd"><h2>Bridge</h2></div><div class="list">
     ${set('Status', esc(S.syncErr || (S.lastSync ? 'Synced ' + ago(new Date(S.lastSync).toISOString()) : 'Not synced yet')) + (pend ? ` · ${pend} change${pend > 1 ? 's' : ''} waiting` : ''), '<span class="muted small">Sync</span>', 'id="sSync"')}
-    ${set('Run checks', 'Bridge, key, Sheet, Drive, Calendar, triggers, this device', '', 'id="sChecks"')}
+    ${set('Run checks', 'Bridge, sign-in, Sheet, Drive, Calendar, triggers, this device', '', 'id="sChecks"')}
     ${S.meta.sheetUrl ? `<a class="item" href="${esc(S.meta.sheetUrl)}" target="_blank" rel="noopener"><div class="grow"><div class="t">Open “Vault Data” Sheet</div><div class="s">The master index</div></div><span class="muted">↗</span></a>` : ''}
     ${S.meta.folderUrl ? `<a class="item" href="${esc(S.meta.folderUrl)}" target="_blank" rel="noopener"><div class="grow"><div class="t">Open Vault folder in Drive</div></div><span class="muted">↗</span></a>` : ''}
-    ${set('View app key', 'For connecting another device — asks for your PIN first', '🔑', 'id="sKey"')}
+    ${set('Signed in', esc(S.session ? S.session.email : 'Not signed in'), '<span class="muted small">Sign out</span>', 'id="sOut"')}
     ${set('Connection', esc(S.url.replace(/^(https:\/\/script\.google\.com\/macros\/s\/.{6}).+(.{6}\/exec)$/, '$1…$2')), '', 'id="sConn"')}
   </div></div>
   <div class="section"><div class="hd"><h2>Security</h2></div><div class="list">
@@ -1761,7 +1725,7 @@ function viewSettings() {
     ${set('Activity log', 'Recent entries from _Log', '', 'id="sLog"')}
   </div></div>
   <div class="section"><div class="hd"><h2>This device</h2></div><div class="list">
-    ${set('Forget this device', 'Removes the key, PIN and cached data here. Drive and the Sheet are untouched.', '<span style="color:#FF8A82">⏏</span>', 'id="sForget"')}
+    ${set('Forget this device', 'Signs out and removes the PIN and cached data here. Drive and the Sheet are untouched.', '<span style="color:#FF8A82">⏏</span>', 'id="sForget"')}
   </div></div></div>
   <p class="tiny dim kbd-hint" style="text-align:center;margin-top:18px">Keyboard: / search · n add · b browse · e expiring · s settings · Esc back</p>
   <p class="tiny dim" style="text-align:center;margin-top:6px">Vault ${APP_VERSION} · bridge ${esc(S.meta.version || '?')} · ${docList().length} documents</p>`;
@@ -1771,7 +1735,7 @@ afterRender.settings = () => {
   on('sSync', () => sync({ full: true, quiet: false }));
   on('sChecks', runChecks);
   on('sConn', () => showConnect(true));
-  on('sKey', viewAppKey);
+  on('sOut', forgetDevice);
   on('sPin', () => Lock.changePin());
   $('#sIdle').onchange = e => { Lock.save({ idle: Number(e.target.value) }); toast('Auto-lock after ' + e.target.value + ' min'); };
   $('#sBio').onchange = async e => { if (e.target.checked) { if (!await Lock.enrollBio()) e.target.checked = false; } else { Lock.save({ bio: null }); toast('Biometric unlock off'); } };
@@ -1843,8 +1807,8 @@ async function runChecks() {
   add('App lock PIN set', !!(Lock.cfg() || {}).hash);
   add('Pending uploads/changes', S.outbox.length === 0 ? true : null, S.outbox.length ? S.outbox.length + ' waiting' + (S.outbox[0].error ? ' — ' + S.outbox[0].error : '') : 'none');
   const t0 = Date.now();
-  try { const r = await api('ping'); add('Bridge reachable + key valid', true, `v${r.version} · ${Date.now() - t0} ms`); }
-  catch (e) { add('Bridge reachable + key valid', false, errText(e)); return; }
+  try { const r = await api('ping'); add('Bridge reachable + signed in', true, `v${r.version} · ${Date.now() - t0} ms`); }
+  catch (e) { add('Bridge reachable + signed in', false, errText(e)); return; }
   try { const r = await api('checks', {}, { timeout: 120000 }); r.checks.forEach(c => add('Server: ' + c.name, c.ok, c.detail)); }
   catch (e) { add('Server checks', false, errText(e)); }
 }
@@ -1892,9 +1856,10 @@ function toRow(d) {
   return o;
 }
 async function forgetDevice() {
-  if (!await ask('Forget this device?', 'This removes the app key, PIN, cached index and offline files from <b>this device only</b>. Everything in Drive and the Sheet stays. You will need the app key to reconnect.', 'Forget', true)) return;
+  if (!await ask('Sign out and forget this device?', 'This removes your sign-in, PIN, cached index and offline files from <b>this device only</b>. Everything in Drive and the Sheet stays. Sign in with Google to use it again.', 'Sign out', true)) return;
   if (S.outbox.length && !await ask('Unsynced changes', S.outbox.length + ' change(s) have not reached the bridge yet and will be lost.', 'Forget anyway', true)) return;
-  await DB.clear('kv').catch(() => {}); await DB.clear('blobs').catch(() => {});
+  try { google.accounts.id.disableAutoSelect(); } catch (e) {}
+  await wipeLocal();
   ['cfg', 'lock', 'ui', 'keepOffline'].forEach(k => LS.del(k));
   location.hash = ''; location.reload();
 }
@@ -2023,11 +1988,8 @@ const Lock = {
     }
   },
   changePin() { document.body.classList.add('locked'); this.show('old'); },
-  async forgot() {
-    const key = await askText('Reset PIN', { label: 'App key', type: 'password', note: 'Enter the 48-character app key from your Apps Script setup log to set a new PIN.', ok: 'Verify' });
-    if (key === null) return;
-    if (key.trim() === S.key) { this.save({ hash: null, fails: 0, until: 0 }); this.show('set'); }
-    else toast('That is not the app key for this device', { error: true });
+  forgot() {
+    showSignin('Sign in with Google to set a new PIN.', () => { this.save({ hash: null, fails: 0, until: 0 }); this.show('set'); }, () => this.show('unlock'));
   },
   async bioAvailable() { try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; } },
   async enrollBio() {
@@ -2141,32 +2103,72 @@ async function createFlowTask(doc) {
 
 /* ============================== 16. boot ============================== */
 function showConnect(change) {
-  const cur = { url: S.url, key: '' };
+  const cur = { url: S.url };
   const html = `<div style="width:100%;max-width:420px"><div style="text-align:center"><img class="logo" src="favicon.svg" alt=""><h1>${change ? 'Change connection' : 'Welcome to Vault'}</h1>
     <p class="muted small">Connect to your own Apps Script bridge. Everything stays in your Google Drive and Sheet.</p></div>
     <label class="f"><span>Bridge URL (Deploy › Web app URL)</span><input class="in" id="cU" value="${esc(cur.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
-    <label class="f"><span>App key (48 characters, from the setup log)</span><input class="in" id="cK" type="password" autocomplete="off" spellcheck="false"></label>
-    <button class="btn primary block" id="cGo" style="margin-top:16px">Connect</button>
+    <button class="btn primary block" id="cGo" style="margin-top:16px">Next</button>
     ${change ? '<button class="btn ghost block" id="cCancel" style="margin-top:8px">Cancel</button>' : '<p class="tiny dim" style="text-align:center;margin-top:14px">New here? Follow SETUP.md in the repository.</p>'}
     <div id="cErr" class="small" style="color:#FF8A82;margin-top:10px;text-align:center"></div></div>`;
   const L = $('#lock'); L.classList.remove('hidden'); L.innerHTML = html; document.body.classList.add('locked');
   const cc = $('#cCancel'); if (cc) cc.onclick = () => { L.classList.add('hidden'); document.body.classList.remove('locked'); render(); };
-  $('#cGo').onclick = async () => {
-    const url = $('#cU').value.trim(), key = $('#cK').value.trim();
+  $('#cGo').onclick = () => {
+    const url = $('#cU').value.trim();
     if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return $('#cErr').textContent = 'That does not look like an Apps Script web-app URL (…/exec).';
-    if (key.length < 32) return $('#cErr').textContent = 'The app key is 48 characters.';
-    $('#cGo').disabled = true; $('#cGo').textContent = 'Connecting…'; $('#cErr').textContent = '';
-    try {
-      await api('ping', {}, { url, key });
-      const changedBridge = url !== S.url;
-      S.url = url; S.key = key; LS.set('cfg', { url, key });
-      if (changedBridge) { S.docs = {}; S.since = ''; S.outbox = []; }
-      try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+    if (url !== S.url) { S.docs = {}; S.since = ''; S.outbox = []; }
+    S.url = url; LS.set('cfg', { url });
+    try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+    const next = async () => {
+      try { await api('ping'); } catch (e) {
+        if (['not_member', 'auth'].includes(e.code)) { await wipeLocal(); return showSignin(errText(e), next); } // let them pick another account
+        showConnect(change); $('#cErr').textContent = errText(e); return;
+      }
       await sync({ full: true });
       if (!(Lock.cfg() || {}).hash) Lock.show('set'); else Lock.unlocked();
-    } catch (e) { $('#cErr').textContent = errText(e); $('#cGo').disabled = false; $('#cGo').textContent = 'Connect'; }
+    };
+    S.session ? next() : showSignin('', next);
   };
 }
+
+/* ---- Google sign-in; the bridge checks the token against the Members tab ---- */
+const CLIENT_ID = '224850589575-p4ig55s2plhf4mq51tvk4ebt5o563atc.apps.googleusercontent.com'; // must match CFG.OAUTH_CLIENT_ID in Code.gs
+let tokenWaiters = [], signinDone = null;
+function decodeJwt(t) { try { return JSON.parse(decodeURIComponent(escape(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { return {}; } }
+function gisReady() {
+  if (!window.google || !google.accounts) return false;
+  if (!gisReady.done) { google.accounts.id.initialize({ client_id: CLIENT_ID, callback: onCredential, auto_select: true, use_fedcm_for_prompt: true, itp_support: true }); gisReady.done = true; }
+  return true;
+}
+function onCredential(resp) {
+  const p = decodeJwt(resp.credential);
+  const sess = { token: resp.credential, email: String(p.email || '').toLowerCase(), name: p.name || p.email, exp: (p.exp || 0) * 1000 };
+  // someone else on this device: drop the previous person's copy first
+  if (S.session && S.session.email !== sess.email) return wipeLocal().then(() => { LS.set('session', sess); location.reload(); });
+  S.session = sess; LS.set('session', sess);
+  tokenWaiters.splice(0).forEach(f => f(sess.token));
+  if (signinDone) { const f = signinDone; signinDone = null; f(); }
+}
+function showSignin(msg, done, cancel) {
+  signinDone = done;
+  const L = $('#lock'); L.classList.remove('hidden'); document.body.classList.add('locked');
+  L.innerHTML = `<div style="width:100%;max-width:380px;text-align:center"><img class="logo" src="favicon.svg" alt=""><h1>Sign in to Vault</h1>
+    <p class="muted small">Use the Google account on the Vault Members list.</p>
+    <div id="gbtn" style="display:inline-block;min-height:44px;margin-top:14px"></div>
+    <p class="small" role="alert" style="color:#FF8A82;margin-top:12px">${esc(msg || (navigator.onLine ? '' : 'You are offline. Connect to sign in.'))}</p>
+    ${cancel ? '<button class="btn ghost block" id="sgCancel" style="margin-top:8px">Cancel</button>' : ''}</div>`;
+  if (cancel) $('#sgCancel').onclick = () => { signinDone = null; cancel(); };
+  const draw = () => { const b = $('#gbtn'); if (!b) return; if (!gisReady()) return setTimeout(draw, 300); google.accounts.id.renderButton(b, { theme: 'filled_black', shape: 'pill', size: 'large', text: 'signin_with' }); };
+  draw();
+}
+const afterBootSignin = () => (Lock.cfg() || {}).hash ? Lock.show('unlock') : Lock.show('set');
+// ID tokens last an hour. Ask Google quietly for a new one; null if it can't.
+function freshToken() {
+  const s = S.session;
+  if (s && s.exp - Date.now() > 120e3) return Promise.resolve(s.token);
+  if (!s || !gisReady()) return Promise.resolve(null);
+  return new Promise(ok => { tokenWaiters.push(ok); google.accounts.id.prompt(); setTimeout(() => { tokenWaiters = tokenWaiters.filter(f => f !== ok); ok(null); }, 8000); });
+}
+async function wipeLocal() { await DB.clear('kv').catch(() => {}); await DB.clear('blobs').catch(() => {}); LS.del('session'); S.session = null; }
 /* ---- device helpers: on-screen keyboard, drag & drop, paste, shortcuts ---- */
 const unlockedNow = () => !document.body.classList.contains('locked') && !!S.url;
 function isTyping(el) { return el && (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'file', 'color', 'range'].includes(el.type)) || el.isContentEditable); }
@@ -2278,13 +2280,16 @@ async function boot() {
   swipeNav();
   watchPasswordFields();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  const gis = document.createElement('script'); gis.src = 'https://accounts.google.com/gsi/client'; gis.async = true; gis.onload = gisReady; document.head.append(gis);
   const cfg = LS.get('cfg', null);
-  if (cfg) { S.url = cfg.url; S.key = cfg.key; }
+  if (cfg) S.url = cfg.url;
+  S.session = LS.get('session', null);
   try { await loadCache(); } catch (e) { console.warn('cache', e); }
   Lock.watch();
   addEventListener('online', () => sync());
   setInterval(() => { if (document.visibilityState === 'visible' && !document.body.classList.contains('locked')) sync(); }, 5 * 60000);
   if (!S.url) return showConnect(false);
+  if (!S.session) return showSignin('', afterBootSignin); // a saved session opens offline; the token refreshes on sync
   const lock = Lock.cfg();
   if (!lock || !lock.hash) Lock.show('set'); else Lock.show('unlock');
 }

@@ -1,19 +1,18 @@
 /**
  * Vault bridge — Google Apps Script backend for the Vault PWA.
  *
- *   PWA  --HTTPS POST (text/plain JSON, app key in body)-->  this web app
+ *   PWA  --HTTPS POST (text/plain JSON, Google ID token in body)-->  this web app
  *        --> Sheet "Vault Data" (index)
  *        --> Drive  Vault/<Category>/<Year>/  (files)
  *        --> Calendar "Vault"                 (expiry reminders)
  *
  * First run:  select `setup` in the editor toolbar and press Run.
- *             The app key is printed in the execution log — copy it once.
- * Lost key:   run `rotateKey`   (prints a new one, old one stops working).
- * Locked out: run `unlock`      (after 10 wrong keys the bridge locks itself).
+ *             It adds you to the Members tab; add others there (Active = TRUE).
+ * Locked out: run `unlock`      (after 10 wrong link keys the bridge locks itself).
  * Link key:   run `rotateLinkKey` (read-only key for Garage / Ledger / Flow).
  */
 
-const VERSION = '1.1.0';
+const VERSION = '2.0.0';
 
 const CFG = {
   SHEET_NAME: 'Vault Data',
@@ -28,6 +27,8 @@ const CFG = {
   BACKUP_KEEP: 30,
   SHARE_HOURS: 24,
   LOG_KEEP: 3000,
+  // Google OAuth web client (same one as Business). Must match CLIENT_ID in index.html.
+  OAUTH_CLIENT_ID: '224850589575-p4ig55s2plhf4mq51tvk4ebt5o563atc.apps.googleusercontent.com',
 };
 
 const TABS = {
@@ -40,6 +41,7 @@ const TABS = {
   Shares: ['ID', 'DocID', 'DriveID', 'Created', 'Expires', 'Revoked', 'Url'],
   _Log: ['Time', 'Action', 'DocID', 'Detail'],
   _Deleted: ['ID', 'DeletedAt', 'Title', 'Row', 'Purged', 'Restored'],
+  Members: ['Email', 'Name', 'Role', 'Active'],
 };
 
 const SEED_CATEGORIES = [
@@ -134,14 +136,15 @@ function safeEqual_(a, b) {
 
 function auth_(body) {
   const p = props_();
-  if (!p.getProperty('KEY_HASH')) throw new VaultError('not_setup');
+  if (!p.getProperty('SHEET_ID')) throw new VaultError('not_setup');
+  if (body.token) { member_(googleEmail_(String(body.token))); return 'full'; }
+  // no token: only a linked app with the link key, read-only
   if (p.getProperty('LOCKED') === '1') throw new VaultError('locked');
   const h = sha256_(String(body.key || ''));
-  if (safeEqual_(h, p.getProperty('KEY_HASH'))) {
+  if (body.action === 'list' && p.getProperty('LINK_KEY_HASH') && safeEqual_(h, p.getProperty('LINK_KEY_HASH'))) {
     if (p.getProperty('FAILS') && p.getProperty('FAILS') !== '0') p.setProperty('FAILS', '0');
-    return 'full';
+    return 'link';
   }
-  if (body.action === 'list' && p.getProperty('LINK_KEY_HASH') && safeEqual_(h, p.getProperty('LINK_KEY_HASH'))) return 'link';
   const fails = Number(p.getProperty('FAILS') || 0) + 1;
   p.setProperty('FAILS', String(fails));
   if (fails >= CFG.MAX_FAILS) {
@@ -149,6 +152,30 @@ function auth_(body) {
     try { log_('locked', '', 'Bridge locked after ' + fails + ' bad keys'); } catch (e) {}
   }
   throw new VaultError('unauthorized');
+}
+
+/** Verifies a Google Sign-In ID token and returns its email. */
+function googleEmail_(token) {
+  const cache = CacheService.getScriptCache();
+  const ck = 'tok_' + sha256_(token);
+  const hit = cache.get(ck);
+  if (hit) return hit;
+  const r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new VaultError('auth');
+  const t = JSON.parse(r.getContentText());
+  if (t.aud !== CFG.OAUTH_CLIENT_ID || String(t.email_verified) !== 'true' || !/^(https:\/\/)?accounts\.google\.com$/.test(t.iss)) throw new VaultError('auth');
+  const email = String(t.email).toLowerCase();
+  const left = Math.min(600, Number(t.exp) - Math.floor(Date.now() / 1000)); // never trust a token past its expiry
+  if (left > 5) cache.put(ck, email, left);
+  return email;
+}
+
+/** Members tab is the gate. Read on every request so removing someone works at once. */
+function member_(email) {
+  const ok = readTab_('Members').rows.some(function (r) {
+    return String(r.Email).trim().toLowerCase() === email && /^(true|yes|1)$/i.test(String(r.Active).trim());
+  });
+  if (!ok) throw new VaultError('not_member');
 }
 
 function rateLimit_() {
@@ -200,36 +227,28 @@ function setup() {
   const people = ss.getSheetByName('People');
   if (people.getLastRow() < 2) SEED_PEOPLE.forEach(function (r) { people.appendRow(r); });
 
+  const members = ss.getSheetByName('Members');
+  if (members.getLastRow() < 2) members.appendRow([Session.getEffectiveUser().getEmail(), 'Me', 'owner', 'TRUE']);
+
   calendar_();
   installTriggers_();
+  UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { muteHttpExceptions: true }); // asks for the "external service" permission now
 
-  if (!p.getProperty('KEY_HASH')) {
-    const key = newKey_(48);
+  if (!p.getProperty('LINK_KEY_HASH')) {
     const link = newKey_(32);
-    p.setProperty('KEY_HASH', sha256_(key));
     p.setProperty('LINK_KEY_HASH', sha256_(link));
     p.setProperty('FAILS', '0');
     p.deleteProperty('LOCKED');
     log_('setup', '', 'Initial setup, version ' + VERSION);
     console.log('\n================ VAULT SETUP DONE ================\n' +
-      'APP KEY (paste into the Vault app, keep it secret):\n\n' + key + '\n\n' +
+      'Sign in to the app with a Google account listed in the Members tab.\n\n' +
       'LINK KEY (read-only, for Garage / Ledger / Flow):\n\n' + link + '\n\n' +
       'Sheet: ' + ss.getUrl() + '\nDrive folder: ' + root.getUrl() +
       '\nNext: Deploy → New deployment → Web app (Execute as: Me, Who has access: Anyone).\n' +
       '==================================================');
   } else {
-    console.log('Setup checked — everything exists. Key unchanged (run rotateKey for a new one).\nSheet: ' + ss.getUrl());
+    console.log('Setup checked — everything exists. Members tab is the sign-in list.\nSheet: ' + ss.getUrl());
   }
-}
-
-function rotateKey() {
-  const key = newKey_(48);
-  const p = props_();
-  p.setProperty('KEY_HASH', sha256_(key));
-  p.setProperty('FAILS', '0');
-  p.deleteProperty('LOCKED');
-  log_('rotateKey', '', 'App key rotated');
-  console.log('NEW APP KEY (old key no longer works):\n\n' + key);
 }
 
 function rotateLinkKey() {
@@ -244,7 +263,7 @@ function unlock() {
   p.setProperty('FAILS', '0');
   p.deleteProperty('LOCKED');
   log_('unlock', '', 'Bridge unlocked from editor');
-  console.log('Bridge unlocked. If you did not cause the lockout, run rotateKey too.');
+  console.log('Link key unlocked. If you did not cause the lockout, run rotateLinkKey too.');
 }
 
 function installTriggers_() {
