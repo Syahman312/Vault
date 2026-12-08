@@ -12,7 +12,7 @@
  * Link key:   run `rotateLinkKey` (read-only key for Garage / Ledger / Flow).
  */
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 const CFG = {
   SHEET_NAME: 'Vault Data',
@@ -28,6 +28,7 @@ const CFG = {
   SHARE_HOURS: 24,
   LOG_KEEP: 3000,
   // Google OAuth web client (same one as Business). Must match CLIENT_ID in index.html.
+  SESSION_DAYS: 30, // a device stays signed in this long after its last sync
   OAUTH_CLIENT_ID: '224850589575-p4ig55s2plhf4mq51tvk4ebt5o563atc.apps.googleusercontent.com',
 };
 
@@ -93,6 +94,7 @@ function doPost(e) {
     const fn = ACTIONS[action];
     if (!fn) throw new VaultError('unknown_action');
     if (body.appUrl && role === 'full') rememberAppUrl_(body.appUrl);
+    const sess = NEW_SESS_; // read before fn() so nested calls can't change it
     let result;
     if (WRITE_ACTIONS[action]) {
       const lock = LockService.getScriptLock();
@@ -101,7 +103,7 @@ function doPost(e) {
     } else {
       result = fn(body);
     }
-    return json_(Object.assign({ ok: true }, result || {}));
+    return json_(Object.assign({ ok: true }, result || {}, sess ? { sess: sess } : {}));
   } catch (err) {
     const code = err instanceof VaultError ? err.message : 'server_error';
     if (!(err instanceof VaultError)) {
@@ -137,7 +139,14 @@ function safeEqual_(a, b) {
 function auth_(body) {
   const p = props_();
   if (!p.getProperty('SHEET_ID')) throw new VaultError('not_setup');
-  if (body.token) { member_(googleEmail_(String(body.token))); return 'full'; }
+  NEW_SESS_ = '';
+  if (body.sess) {
+    const s = readSess_(String(body.sess));
+    member_(s.email);
+    if (s.exp - Date.now() / 1000 < CFG.SESSION_DAYS * 86400 / 2) NEW_SESS_ = makeSess_(s.email); // used often = stays signed in
+    return 'full';
+  }
+  if (body.token) { const email = googleEmail_(String(body.token)); member_(email); NEW_SESS_ = makeSess_(email); return 'full'; }
   // no token: only a linked app with the link key, read-only
   if (p.getProperty('LOCKED') === '1') throw new VaultError('locked');
   const h = sha256_(String(body.key || ''));
@@ -168,6 +177,33 @@ function googleEmail_(token) {
   const left = Math.min(600, Number(t.exp) - Math.floor(Date.now() / 1000)); // never trust a token past its expiry
   if (left > 5) cache.put(ck, email, left);
   return email;
+}
+
+/* Vault's own sign-in session, so a device stays signed in for weeks instead of Google's 1-hour token.
+   Format: email|expiry|HMAC. The Members tab is still checked on every request. */
+let NEW_SESS_ = '';
+function sessSecret_() {
+  const p = props_();
+  let k = p.getProperty('SESSION_SECRET');
+  if (!k) { k = newKey_(48); p.setProperty('SESSION_SECRET', k); }
+  return k;
+}
+function sessSig_(data) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(data, sessSecret_())); }
+function makeSess_(email) {
+  const data = email + '|' + (Math.floor(Date.now() / 1000) + CFG.SESSION_DAYS * 86400);
+  return data + '|' + sessSig_(data);
+}
+function readSess_(s) {
+  const i = s.lastIndexOf('|'), data = s.slice(0, i), j = data.lastIndexOf('|');
+  const exp = Number(data.slice(j + 1));
+  if (i < 0 || j < 1 || !safeEqual_(s.slice(i + 1), sessSig_(data)) || !(exp > Date.now() / 1000)) throw new VaultError('auth');
+  return { email: data.slice(0, j), exp: exp };
+}
+/** Signs out every device. Each one asks for Google sign-in again. */
+function signOutEverywhere() {
+  props_().deleteProperty('SESSION_SECRET');
+  log_('signOutEverywhere', '', 'All sessions ended');
+  console.log('Done. Every device must sign in with Google again.');
 }
 
 /** Members tab is the gate. Read on every request so removing someone works at once. */

@@ -56,6 +56,7 @@ The URL stays the same. (Do *not* use "New deployment", which gives you a new UR
 |---|---|
 | `setup` | First time, or **Run checks** says a tab, folder or trigger is missing |
 | `rotateLinkKey` | A linked app's key leaked |
+| `signOutEverywhere` | A device was lost or stolen. Every device must sign in with Google again |
 | `unlock` | The bridge locked after 10 wrong link keys (run `rotateLinkKey` too if that wasn't you) |
 | `dailyJob` / `hourlyJob` | Run by hand to test backups, trash purge, share revoke |
 
@@ -93,7 +94,7 @@ On first open:
 - **iPad / Android tablet**: wider cards in portrait. In landscape you get a side bar, the file preview next to the details, and a two-column Add form.
 - **PC**: side bar and two-column layouts. **Drag files** onto the window or **paste** an image (Ctrl/⌘+V) to add them. Keyboard: `/` search · `n` add · `b` browse · `e` expiring · `s` settings · `Esc` back.
 
-Each device keeps a full copy of the index, so it opens and works **offline**. Changes made offline wait in a queue and upload when the device is back online. Google sign-in renews itself quietly; if it can't, a **Sign in** button appears and your local data stays put.
+Each device keeps a full copy of the index, so it opens and works **offline**. Changes made offline wait in a queue and upload when the device is back online. After one Google sign-in the device **stays signed in for 30 days from its last sync** (each sync extends it), so daily use never asks again. If it does run out, a **Sign in** button appears and your local data stays put.
 
 Each device keeps its own PIN. Forgot it? Tap **Forgot PIN?** and sign in with Google to set a new one. **Settings → Signed in → Sign out** removes the account and the local copy from that device.
 

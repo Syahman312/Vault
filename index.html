@@ -378,7 +378,7 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
    7 browse · 8 document · 9 expiring · 10 add/edit/renew · 11 scan/pdf
    12 viewer · 13 settings · 14 lock · 15 linked apps · 16 boot
    ========================================================================== */
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 
 /* ============================== 1. utils ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -564,8 +564,9 @@ const errText = e => ERRORS[e && e.code] || (e && (e.detail || e.message)) || 'S
 async function api(action, payload = {}, { timeout = 90000, url, key } = {}) {
   const target = url || S.url; if (!target) throw new ApiError('no_url');
   if (!url && !navigator.onLine) throw new ApiError('network');
-  const cred = url ? { key } : { token: await freshToken() };
-  if (!url && !cred.token) throw new ApiError('auth');
+  const ss = S.session, useSess = !url && ss && ss.sess && ss.sessExp - Date.now() > 60e3;
+  const cred = url ? { key } : useSess ? { sess: ss.sess } : { token: await freshToken() };
+  if (!url && !cred.sess && !cred.token) throw new ApiError('auth');
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), timeout);
   let res;
   try {
@@ -577,7 +578,12 @@ async function api(action, payload = {}, { timeout = 90000, url, key } = {}) {
   } catch (e) { throw new ApiError(e.name === 'AbortError' ? 'timeout' : 'network'); }
   finally { clearTimeout(t); }
   let j; try { j = await res.json(); } catch (e) { throw new ApiError('bad_response', 'Bridge returned non-JSON (is the deployment set to "Anyone"?)'); }
-  if (!j.ok) throw new ApiError(j.error || 'error', j.detail);
+  if (!j.ok) {
+    // Vault session ended (expired or signed out everywhere): fall back to Google once
+    if (useSess && j.error === 'auth') { delete ss.sess; LS.set('session', ss); return api(action, payload, { timeout }); }
+    throw new ApiError(j.error || 'error', j.detail);
+  }
+  if (j.sess && !url && S.session) { S.session.sess = j.sess; S.session.sessExp = Number(j.sess.split('|').slice(-2)[0]) * 1000; LS.set('session', S.session); }
   return j;
 }
 const isNetErr = e => e && ['network', 'timeout', 'busy', 'rate_limited', 'bad_response'].includes(e.code);
