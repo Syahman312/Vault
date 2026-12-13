@@ -12,7 +12,7 @@
  * Link key:   run `rotateLinkKey` (read-only key for Garage / Ledger / Flow).
  */
 
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 
 const CFG = {
   SHEET_NAME: 'Vault Data',
@@ -206,12 +206,16 @@ function signOutEverywhere() {
   console.log('Done. Every device must sign in with Google again.');
 }
 
-/** Members tab is the gate. Read on every request so removing someone works at once. */
+/** Members tab is the gate. Cached 5 min; editing the Members tab clears the cache, so removing someone works at once. */
 function member_(email) {
-  const ok = readTab_('Members').rows.some(function (r) {
-    return String(r.Email).trim().toLowerCase() === email && /^(true|yes|1)$/i.test(String(r.Active).trim());
-  });
-  if (!ok) throw new VaultError('not_member');
+  const cache = CacheService.getScriptCache();
+  let list = cache.get('members');
+  if (list === null) {
+    list = '|' + readTab_('Members').rows.filter(function (r) { return /^(true|yes|1)$/i.test(String(r.Active).trim()); })
+      .map(function (r) { return String(r.Email).trim().toLowerCase(); }).join('|') + '|';
+    cache.put('members', list, 300);
+  }
+  if (list.indexOf('|' + email + '|') < 0) throw new VaultError('not_member');
 }
 
 function rateLimit_() {
@@ -402,6 +406,7 @@ function todayStr_() { return Utilities.formatDate(new Date(), 'Asia/Kuala_Lumpu
 function onSheetEdit(e) {
   try {
     const sh = e.range.getSheet();
+    if (sh.getName() === 'Members') return CacheService.getScriptCache().remove('members');
     if (sh.getName() !== 'Documents' || e.range.getRow() < 2) return;
     const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
     const col = headers.indexOf('Updated') + 1;

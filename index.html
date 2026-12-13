@@ -378,7 +378,7 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
    7 browse · 8 document · 9 expiring · 10 add/edit/renew · 11 scan/pdf
    12 viewer · 13 settings · 14 lock · 15 linked apps · 16 boot
    ========================================================================== */
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 
 /* ============================== 1. utils ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -2140,8 +2140,12 @@ function showConnect(change) {
 const CLIENT_ID = '224850589575-p4ig55s2plhf4mq51tvk4ebt5o563atc.apps.googleusercontent.com'; // must match CFG.OAUTH_CLIENT_ID in Code.gs
 let tokenWaiters = [], signinDone = null;
 function decodeJwt(t) { try { return JSON.parse(decodeURIComponent(escape(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { return {}; } }
+// Google's script loads only when needed (sign-in, or the Vault session ran out), not on every open.
 function gisReady() {
-  if (!window.google || !google.accounts) return false;
+  if (!window.google || !google.accounts) {
+    if (!gisReady.s && navigator.onLine) { gisReady.s = document.createElement('script'); Object.assign(gisReady.s, { src: 'https://accounts.google.com/gsi/client', async: true, onerror: () => { gisReady.s.remove(); gisReady.s = null; } }); document.head.append(gisReady.s); }
+    return false;
+  }
   if (!gisReady.done) { google.accounts.id.initialize({ client_id: CLIENT_ID, callback: onCredential, auto_select: true, use_fedcm_for_prompt: true, itp_support: true }); gisReady.done = true; }
   return true;
 }
@@ -2168,10 +2172,12 @@ function showSignin(msg, done, cancel) {
 }
 const afterBootSignin = () => (Lock.cfg() || {}).hash ? Lock.show('unlock') : Lock.show('set');
 // ID tokens last an hour. Ask Google quietly for a new one; null if it can't.
-function freshToken() {
+async function freshToken() {
   const s = S.session;
-  if (s && s.exp - Date.now() > 120e3) return Promise.resolve(s.token);
-  if (!s || !gisReady()) return Promise.resolve(null);
+  if (s && s.exp - Date.now() > 120e3) return s.token;
+  if (!s) return null;
+  for (let i = 0; i < 25 && !gisReady(); i++) await new Promise(r => setTimeout(r, 200));
+  if (!gisReady()) return null;
   return new Promise(ok => { tokenWaiters.push(ok); google.accounts.id.prompt(); setTimeout(() => { tokenWaiters = tokenWaiters.filter(f => f !== ok); ok(null); }, 8000); });
 }
 async function wipeLocal() { await DB.clear('kv').catch(() => {}); await DB.clear('blobs').catch(() => {}); LS.del('session'); S.session = null; }
@@ -2286,7 +2292,6 @@ async function boot() {
   swipeNav();
   watchPasswordFields();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  const gis = document.createElement('script'); gis.src = 'https://accounts.google.com/gsi/client'; gis.async = true; gis.onload = gisReady; document.head.append(gis);
   const cfg = LS.get('cfg', null);
   if (cfg) S.url = cfg.url;
   S.session = LS.get('session', null);

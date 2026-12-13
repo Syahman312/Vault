@@ -34,7 +34,7 @@ Allow about 15 minutes. Do the steps in order.
    - Open **Execution log**. Copy the **LINK KEY** (32 characters, read-only, for Garage / Ledger / Flow) somewhere safe.
    - `setup` adds a **Members** tab with your own Google account as owner. Devices sign in with Google; only accounts on
      this tab (with **Active** = `TRUE`) get in. Add family members as new rows: **Email**, **Name**, **Role**, **Active**.
-     Set Active to `FALSE` to cut someone off (takes effect within 10 minutes).
+     Set Active to `FALSE` to cut someone off (takes effect at once).
    - `setup` also adds the tabs to the Sheet (or creates it), the Drive folders, the "Vault" calendar and three triggers
      (daily 03:00 job, hourly share revoker, Sheet onEdit). It is safe to run again; it only adds what is missing and never changes the link key.
 5. **Deploy** → **New deployment** → type **Web app**
