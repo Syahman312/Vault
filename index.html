@@ -378,7 +378,7 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
    7 browse · 8 document · 9 expiring · 10 add/edit/renew · 11 scan/pdf
    12 viewer · 13 settings · 14 lock · 15 linked apps · 16 boot
    ========================================================================== */
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.2.0';
 
 /* ============================== 1. utils ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -578,7 +578,7 @@ async function api(action, payload = {}, { timeout = 90000, url, key } = {}) {
   } catch (e) { throw new ApiError(e.name === 'AbortError' ? 'timeout' : 'network'); }
   finally { clearTimeout(t); }
   let j; try { j = await res.json(); } catch (e) { throw new ApiError('bad_response', 'Bridge returned non-JSON (is the deployment set to "Anyone"?)'); }
-  if (!j.ok) {
+  if (!j.ok && !(url && !j.error)) {
     // Vault session ended (expired or signed out everywhere): fall back to Google once
     if (useSess && j.error === 'auth') { delete ss.sess; LS.set('session', ss); return api(action, payload, { timeout }); }
     throw new ApiError(j.error || 'error', j.detail);
@@ -631,6 +631,7 @@ async function sync({ full = false, quiet = true } = {}) {
     // background syncs with no news leave the screen alone (no flicker, no lost scroll)
     if (changed || parseRoute().view === 'settings') render();
     if (!quiet) toast('Synced');
+    autoLedger(!quiet);
   } catch (e) {
     S.syncErr = errText(e);
     if (isNetErr(e)) scheduleRetry();
@@ -1717,8 +1718,8 @@ function viewSettings() {
     ${S.people.map(p => `<button class="item" data-person="${esc(p.Name)}"><span class="cicon sm" style="background:${esc(p.Colour)}33;color:${esc(p.Colour)}">${esc((p.Name || '?')[0])}</span><div class="grow"><div class="t">${esc(p.Name)}</div><div class="s">${esc(p.Relationship || '')}</div></div><span class="muted">›</span></button>`).join('')}
   </div></div>
   <div class="section"><div class="hd"><h2>Linked apps</h2></div><div class="list">
-    ${['garage', 'ledger', 'flow'].map(a => set(a[0].toUpperCase() + a.slice(1), links[a] && links[a].url ? 'Connected' + (a === 'flow' && links[a].tasks ? ' · creates renewal tasks' : '') : a === 'garage' ? 'Link car documents by car' : a === 'ledger' ? 'Receipts, payslips, statements as read-only references' : 'Renewal tasks (#personal !high)', '', `data-link="${a}"`)).join('')}
-    ${links.ledger && links.ledger.url ? set('Import from Ledger', 'Pick receipts / payslips to reference (no duplicate files)', '', 'id="sLedger"') : ''}
+    ${['garage', 'ledger', 'flow'].map(a => set(a[0].toUpperCase() + a.slice(1), links[a] && links[a].url ? 'Connected' + (a === 'flow' && links[a].tasks ? ' · creates renewal tasks' : '') : a === 'garage' ? 'Link car documents by car' : a === 'ledger' ? 'New payslips appear here by themselves' : 'Renewal tasks (#personal !high)', '', `data-link="${a}"`)).join('')}
+    ${links.ledger && links.ledger.url ? set('Import from Ledger', 'Add any payslip it missed (no duplicate files)', '', 'id="sLedger"') : ''}
   </div></div>
   <div class="section"><div class="hd"><h2>Backup & recovery</h2></div><div class="list">
     ${set('Backup now', 'Daily JSON to Drive › Vault/Backups (last 30). Last: ' + esc(S.meta.lastBackup ? ago(S.meta.lastBackup) : 'never'), '', 'id="sBackup"')}
@@ -2042,10 +2043,36 @@ function normItem(it) {
   };
 }
 const listRows = r => r.items || r.data || r.rows || r.cars || r.transactions || r.tasks || [];
+// Ledger has no `list`; its read-only `read` returns everything, and we take the payslips.
+// ids use Ledger's own "p:<id>" form, the same one its "Save document to Vault" button sends.
+const ledgerPayslips = r => ((r.data || {}).pay || []).map(p => {
+  const when = /^\d{4}-\d{2}/.test(p.date || '') ? new Date(p.date.slice(0, 7) + '-15').toLocaleString('en', { month: 'long', year: 'numeric' }) : '';
+  return { id: 'p:' + p.id, label: ['Payslip', when, p.employer ? '· ' + p.employer : ''].filter(Boolean).join(' '), sub: [p.date, p.employer].filter(Boolean).join(' · '),
+    date: String(p.date || '').slice(0, 10), files: (p.att || []).filter(a => a && a.id), driveId: ((p.att || [])[0] || {}).id || '', mime: '' };
+});
 async function linkedList(app) {
   const l = (S.meta.links || {})[app]; if (!l || !l.url) throw new Error('Set up ' + app + ' in Settings › Linked apps');
-  const r = await api('list', {}, { url: l.url, key: l.key, timeout: 60000 });
-  return listRows(r).map(normItem).filter(x => x.id);
+  const r = await api(app === 'ledger' ? 'read' : 'list', {}, { url: l.url, key: l.key, timeout: 60000 });
+  return (app === 'ledger' ? ledgerPayslips(r) : listRows(r).map(normItem)).filter(x => x.id);
+}
+function ledgerDoc(i, cat, owner) {
+  return Object.assign(EMPTY_DOC(), { ID: 'dl' + i.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 36), Title: i.label, Category: cat, Owner: owner,
+    IssueDate: /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : '', Tags: 'payslip ledger', LinkedApp: 'ledger', LinkedID: i.id, Created: new Date().toISOString(),
+    Files: (i.files || [{ id: i.driveId, name: i.label }]).map(f => ({ driveId: f.id, name: f.name || i.label, mime: i.mime || '', size: 0, ref: true })) });
+}
+// New Ledger payslips appear in Vault by themselves: checked after a sync, at most every 30 min.
+async function autoLedger(force) {
+  const l = (S.meta.links || {}).ledger; if (!l || !l.url || !navigator.onLine) return;
+  if (!force && Date.now() - LS.get('ledgerAt', 0) < 30 * 60e3) return;
+  LS.set('ledgerAt', Date.now());
+  // shortcut: "seen" is per device, so a payslip deleted in Vault can come back on another device; add a server-side skip list if that bites
+  const seen = new Set(LS.get('ledgerSeen', [])); docList().forEach(d => d.LinkedApp === 'ledger' && seen.add(d.LinkedID));
+  let items; try { items = await linkedList('ledger'); } catch (e) { return; }
+  const add = items.filter(i => i.driveId && !seen.has(i.id) && !S.docs[ledgerDoc(i).ID]);
+  const cat = (S.cats.find(c => c.Name === 'Finance & Tax') || S.cats[0] || {}).Name || '', owner = (S.people[0] || {}).Name || '';
+  add.forEach(i => { seen.add(i.id); saveLocal(ledgerDoc(i, cat, owner)); });
+  LS.set('ledgerSeen', [...seen]);
+  if (add.length) toast(`${add.length} new payslip${add.length === 1 ? '' : 's'} from Ledger`);
 }
 async function pickLinked(app, cb) {
   const s = sheet(`<h2>Pick from ${esc(app)}</h2><input class="in" id="lkQ" placeholder="Filter" style="margin-top:8px"><div id="lkL" class="small muted" style="margin-top:10px">Loading…</div><button class="btn block" style="margin-top:14px" data-close>Close</button>`, { focus: false });
@@ -2059,7 +2086,7 @@ async function pickLinked(app, cb) {
 function editLink(app) {
   const l = (S.meta.links || {})[app] || {};
   const name = app[0].toUpperCase() + app.slice(1);
-  const s = sheet(`<h2>${name}</h2><p class="small muted">Paste ${name}'s Apps Script web-app URL and its read-only link key. Vault calls its <code>list</code> action directly from this device.</p>
+  const s = sheet(`<h2>${name}</h2><p class="small muted">Paste ${name}'s Apps Script web-app URL and its ${app === 'ledger' ? '<b>VIEW_KEY</b> (set it at the top of Ledger\'s script, then deploy a new version)' : 'read-only link key'}. Vault calls it directly from this device.</p>
     <label class="f"><span>${name} bridge URL</span><input class="in" id="lU" value="${esc(l.url || '')}" placeholder="https://script.google.com/macros/s/…/exec"></label>
     <label class="f"><span>${name} key</span><input class="in" id="lK" type="password" value="${esc(l.key || '')}"></label>
     <label class="f"><span>${name} app page (optional, for ↗ links)</span><input class="in" id="lP" value="${esc(l.page || '')}" placeholder="https://syahman312.github.io/${app}/"></label>
@@ -2067,7 +2094,7 @@ function editLink(app) {
     <div class="btns" style="margin-top:14px"><button class="btn" id="lTest">Test</button><button class="btn primary" id="lSave">Save</button></div>
     <p class="tiny dim" style="margin-top:12px">To let ${name} read Vault, give it this bridge URL and Vault's <b>link key</b> (printed by setup(); rotate with rotateLinkKey()).</p>`);
   const val = () => ({ url: $('#lU', s.el).value.trim(), key: $('#lK', s.el).value.trim(), page: $('#lP', s.el).value.trim(), tasks: !!($('#lT', s.el) || {}).checked });
-  $('#lTest', s.el).onclick = async () => { try { const r = await api('list', {}, { url: val().url, key: val().key, timeout: 45000 }); const n = listRows(r).length; toast(`${name} answered: ${n} items`); } catch (e) { toast(name + ': ' + errText(e), { error: true }); } };
+  $('#lTest', s.el).onclick = async () => { try { const r = await api(app === 'ledger' ? 'read' : 'list', {}, { url: val().url, key: val().key, timeout: 45000 }); const n = app === 'ledger' ? ledgerPayslips(r).length : listRows(r).length; toast(`${name} answered: ${n} items`); } catch (e) { toast(name + ': ' + errText(e), { error: true }); } };
   $('#lSave', s.el).onclick = async () => {
     const links = Object.assign({}, S.meta.links || {}, { [app]: val() });
     try { const r = await api('setLinks', { links }); S.meta = r.meta; persist(); s.close(); toast(name + ' saved'); render(); } catch (e) { toast(errText(e), { error: true }); }
@@ -2086,11 +2113,7 @@ async function importLedger() {
     s.el.addEventListener('change', () => { $('#liGo', s.el).disabled = !$$('[data-n]:checked', s.el).length; });
     $('#liGo', s.el).onclick = () => {
       const chosen = $$('[data-n]:checked', s.el).map(c => items[+c.dataset.n]);
-      chosen.forEach(i => {
-        const d = Object.assign(EMPTY_DOC(), { ID: uid('d'), Title: i.label, Category: $('#liCat', s.el).value, Owner: $('#liOwn', s.el).value, IssueDate: /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : '', Tags: 'ledger', LinkedApp: 'ledger', LinkedID: i.id, Created: new Date().toISOString(),
-          Files: [{ driveId: i.driveId, name: i.label, mime: i.mime || '', size: 0, ref: true }] });
-        saveLocal(d);
-      });
+      chosen.forEach(i => saveLocal(ledgerDoc(i, $('#liCat', s.el).value, $('#liOwn', s.el).value)));
       s.close(); toast(`Imported ${chosen.length} reference${chosen.length === 1 ? '' : 's'} from Ledger`);
     };
   } catch (e) { $('#liL', s.el).textContent = errText(e); }
