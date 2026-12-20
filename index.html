@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' blob: data:; connect-src https://script.google.com https://script.googleusercontent.com https://accounts.google.com; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' blob: data:; connect-src https://script.google.com https://script.googleusercontent.com https://accounts.google.com; frame-src blob: https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self' blob:; manifest-src 'self'">
 <meta name="theme-color" content="#0B0B0C">
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -381,7 +381,7 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
    7 browse · 8 document · 9 expiring · 10 add/edit/renew · 11 scan/pdf
    12 viewer · 13 settings · 14 lock · 15 linked apps · 16 boot
    ========================================================================== */
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.5.0';
 
 /* ============================== 1. utils ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -1001,8 +1001,8 @@ function viewBrowse(r) {
     ${sel('fTag', 'Any tag', b.tag, tags)}
     ${sel('fYear', 'Any year', b.year, years)}
   </div>
-  <div class="row" style="margin:12px 0 10px"><span class="small muted grow">${docs.length} document${docs.length === 1 ? '' : 's'}</span>
-    <select class="in" id="fSort" style="width:auto;height:38px"><option value="expiry" ${b.sort === 'expiry' ? 'selected' : ''}>Sort: expiry</option><option value="title" ${b.sort === 'title' ? 'selected' : ''}>Sort: title</option><option value="updated" ${b.sort === 'updated' ? 'selected' : ''}>Sort: updated</option><option value="group" ${b.sort === 'group' ? 'selected' : ''}>Group: issuer · year</option></select></div>
+  <div class="row" style="margin:12px 0 10px;flex-wrap:wrap"><span class="small muted grow" style="white-space:nowrap;flex:1 0 auto">${docs.length} document${docs.length === 1 ? '' : 's'}</span>${/finance|tax/i.test(b.cat) ? '<button class="btn sm" id="taxPack" style="height:38px">🧾 Tax pack</button>' : ''}
+    <select class="in" id="fSort" style="width:auto;height:38px"><option value="expiry" ${b.sort === 'expiry' ? 'selected' : ''}>Sort: expiry</option><option value="title" ${b.sort === 'title' ? 'selected' : ''}>Sort: title</option><option value="updated" ${b.sort === 'updated' ? 'selected' : ''}>Sort: updated</option><option value="group" ${b.sort === 'group' ? 'selected' : ''}>Group: ${/employ/i.test(b.cat) ? 'employer' : 'issuer'} · year</option></select></div>
   ${!docs.length ? `<div class="card empty"><div class="big">🗂️</div>Nothing here yet.<br><a class="btn primary" style="margin-top:14px" href="#add${b.cat ? '?cat=' + encodeURIComponent(b.cat) : ''}">Add a document</a></div>`
     : b.view === 'grid' ? `<div class="gridv">${docs.map(d => `<a class="gcard" href="${docHref(d)}">${catIcon(d.Category)}<div class="t">${d.Pinned ? '★ ' : ''}${esc(d.Title)}${d.Encrypted ? ' 🔒' : ''}</div><div class="small muted ellipsis">${esc(d.Owner || '')}</div><div style="margin-top:auto">${expiryPill(d) || `<span class="tiny dim">${esc(ago(d.Updated))}</span>`}</div></a>`).join('')}</div>`
     : b.sort === 'group' ? groupedList(docs) : `<div class="list">${docs.map(docItem).join('')}</div>`}`;
@@ -1010,17 +1010,158 @@ function viewBrowse(r) {
 // Issuer (e.g. employer), then year inside it, newest first. The first issuer and its newest year start open.
 function groupedList(docs) {
   const by = new Map(); // Map keeps sort order; a plain object would put "2024" before "2025"
-  docs.forEach(d => { const iss = d.Issuer || 'No issuer', yr = (d.IssueDate || d.Created || '').slice(0, 4) || 'No date';
+  docs.forEach(d => { const iss = d.Issuer || (d.Extra || {}).Employer || 'No issuer', yr = (d.IssueDate || d.Created || '').slice(0, 4) || 'No date';
     if (!by.has(iss)) by.set(iss, new Map()); const ys = by.get(iss); if (!ys.has(yr)) ys.set(yr, []); ys.get(yr).push(d); });
   const cnt = n => `<span class="tiny dim">${n}</span>`;
-  return [...by].map(([iss, ys], i) => `<details class="grp" ${i ? '' : 'open'}><summary>${esc(iss)} ${cnt([...ys.values()].reduce((a, l) => a + l.length, 0))}</summary>
-    ${[...ys].map(([yr, l], j) => `<details class="grp" ${i || j ? '' : 'open'}><summary>${esc(yr)} ${cnt(l.length)}</summary><div class="list">${l.map(docItem).join('')}</div></details>`).join('')}</details>`).join('');
+  return [...by].map(([iss, ys], i) => { const all = [...ys.values()].flat(), monthly = monthlyKind(all), isM = d => splitTags(d.Tags).includes(monthly);
+    const latest = monthly && iss !== 'No issuer' ? all.filter(d => isM(d) && (d.Files || []).length).slice(0, 3) : [];
+    return `<details class="grp" ${i ? '' : 'open'}><summary>${esc(iss)} ${cnt(all.length)}</summary>
+    ${latest.length ? `<button class="btn sm" style="margin:0 0 8px 18px" data-send="${latest.map(d => esc(d.ID)).join(',')}" data-title="${esc(iss + ' · latest ' + latest.length + ' ' + monthly + 's')}">📤 Send latest ${latest.length}</button>` : ''}
+    ${[...ys].map(([yr, l], j) => { const miss = monthly ? missingMonths(l.filter(isM)) : [];
+      return `<details class="grp" ${i || j ? '' : 'open'}><summary>${esc(yr)} ${cnt(l.length)}${miss.length ? ` <span class="pill gold" title="No ${monthly} for these months">missing ${esc(miss.join(', '))}</span>` : ''}</summary><div class="list">${l.map(docItem).join('')}</div></details>`; }).join('')}</details>`; }).join('');
+}
+// a group counts as monthly when most docs in it are payslips (or statements); an EA form alongside doesn't stop it
+const monthlyKind = docs => ['payslip', 'statement'].find(k => docs.filter(d => splitTags(d.Tags).includes(k)).length * 2 > docs.length) || '';
+// gaps between the first and last month present in that year (a job started or ended mid-year is not a gap)
+function missingMonths(docs) {
+  const ms = docs.map(d => +(d.IssueDate || '').slice(5, 7)).filter(Boolean); if (!ms.length) return [];
+  const have = new Set(ms), out = [];
+  for (let m = Math.min(...ms); m <= Math.max(...ms); m++) if (!have.has(m)) out.push(new Date(2000, m - 1, 1).toLocaleString('en', { month: 'short' }));
+  return out;
+}
+// Send several docs' files in one go (WhatsApp, email…) from this device; downloads them where sharing files isn't supported.
+async function sendDocs(docs, title) {
+  const fs = docs.flatMap(d => (d.Files || []).filter(f => !f.pending)); if (!fs.length) return toast('No files to send', { error: true });
+  const t = toast(`Preparing ${fs.length} file${fs.length === 1 ? '' : 's'}…`);
+  try {
+    const files = [];
+    for (const f of fs) { const g = await getFile(f); files.push(new File([g.blob], f.origName || f.name, { type: g.mime || g.blob.type })); }
+    if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files, title });
+    else files.forEach(f => download(f.name, f));
+  } catch (e) { if (e.name !== 'AbortError') toast(errText(e), { error: true }); }
+  finally { t.remove(); }
+}
+// Tax season pack: one year's documents from the tax-relevant categories, to send or download together.
+function taxPack() {
+  const yrOf = d => (d.IssueDate || d.Created || '').slice(0, 4), docs = docList().filter(isLive);
+  const years = [...new Set(docs.map(yrOf).filter(Boolean))].sort().reverse(), y0 = String(new Date().getFullYear() - 1);
+  const s = sheet(`<h2>Tax pack</h2><p class="small muted">Everything from one year for LHDN e-Filing: payslips, EA form, statements and relief receipts.</p>
+    <label class="f"><span>Year</span><select class="in" id="tpY">${years.map(y => `<option ${y === y0 ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+    <div class="chips" id="tpC" style="margin:8px 0;flex-wrap:wrap">${S.cats.map(c => `<label class="chip"><input type="checkbox" value="${esc(c.Name)}" ${/finance|tax|insur|medic|educat|warrant|receipt/i.test(c.Name) ? 'checked' : ''}> ${esc(c.Name)}</label>`).join('')}</div>
+    <div id="tpL"></div>
+    <div class="btns" style="margin-top:14px"><button class="btn" data-close>Close</button><button class="btn primary" id="tpGo">📤 Send files</button></div>`, { focus: false });
+  let pick = [];
+  const paint = () => {
+    const y = $('#tpY', s.el).value, cats = $$('#tpC input:checked', s.el).map(x => x.value);
+    pick = docs.filter(d => yrOf(d) === y && cats.includes(d.Category)).sort((a, b) => a.Category.localeCompare(b.Category) || (a.IssueDate || '').localeCompare(b.IssueDate || ''));
+    const n = pick.reduce((a, d) => a + (d.Files || []).length, 0);
+    $('#tpL', s.el).innerHTML = pick.length ? `<p class="small muted">${pick.length} documents · ${n} files</p><div class="list" style="max-height:40vh;overflow:auto">${pick.map(docItem).join('')}</div>` : '<div class="empty">Nothing for that year.</div>';
+    $('#tpGo', s.el).disabled = !n;
+  };
+  s.el.addEventListener('change', paint); paint();
+  $('#tpGo', s.el).onclick = () => sendDocs(pick, 'Tax pack ' + $('#tpY', s.el).value);
+}
+// ---- Read PDFs: guess category, a clean title, issuer and date from the text layer ----
+// shortcut: text-layer PDFs only (scans/photos and password-protected PDFs are skipped), add OCR if many docs are scans
+const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+function pdfReady() {
+  return pdfReady.p || (pdfReady.p = new Promise((ok, no) => {
+    const tag = document.createElement('script');
+    Object.assign(tag, { src: PDFJS + 'pdf.min.js', onload: () => { pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js'; pdfReady.w = new pdfjsLib.PDFWorker(); ok(pdfjsLib); },
+      onerror: () => { pdfReady.p = null; tag.parentNode && tag.parentNode.removeChild(tag); no(new Error('Could not load the PDF reader')); } });
+    document.head.append(tag);
+  }));
+}
+async function pdfText(blob, pages = 2) {
+  const lib = await pdfReady(), pdf = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, worker: pdfReady.w }).promise; // one shared worker, kept between files
+  try {
+    let out = '';
+    for (let i = 1; i <= Math.min(pages, pdf.numPages); i++) out += (await (await pdf.getPage(i)).getTextContent()).items.map(x => x.str + (x.hasEOL ? '\n' : ' ')).join('') + '\n';
+    return out;
+  } finally { pdf.destroy(); }
+}
+const isPdf = f => /pdf/i.test(f.origMime || f.mime || '') || /\.pdf$/i.test(f.origName || f.name || '');
+// first match wins, so specific kinds come before the catch-all receipt
+const KINDS = [
+  { k: 'payslip', re: /pay ?slip|slip gaji|penyata gaji|net pay|gaji bersih|pendapatan bersih/i, cat: /finance|tax/i, t: 'Payslip', monthly: 1 },
+  { k: 'ea', re: /borang ea\b|\bea form|c\.?p\.?\s?8a/i, cat: /finance|tax/i, t: 'EA Form', yearly: 1, tag: 'tax' },
+  { k: 'employment', re: /offer letter|letter of (offer|appointment|employment)|surat tawaran|employment contract|contract of employment|confirmation of employment/i, cat: /employ/i, t: 'Employment letter' },
+  { k: 'statement', re: /statement of account|account statement|penyata akaun|bank statement/i, cat: /finance|tax/i, t: 'Statement', monthly: 1 },
+  { k: 'tax', re: /lembaga hasil|\blhdn\b|cukai pendapatan|income tax|e-?filing/i, cat: /finance|tax/i, t: 'Tax', yearly: 1, tag: 'tax' },
+  { k: 'insurance', re: /takaful|insurance|insurans|polic(y|ies) (no|number)|sum (assured|covered)/i, cat: /insur/i, t: 'Insurance policy' },
+  { k: 'medical', re: /clinic|klinik|hospital|medical certificate|cuti sakit|diagnosis|prescription/i, cat: /medic|health/i, t: 'Medical' },
+  { k: 'education', re: /\bacca\b|transcript|examination|universit|certificate of (completion|achievement|merit)/i, cat: /educat|acca|school/i, t: 'Certificate' },
+  { k: 'identity', re: /mykad|passport|pasport|driving licen[cs]e|lesen memandu/i, cat: /ident/i, t: 'ID' },
+  { k: 'receipt', re: /warrant|waranti|tax invoice|official receipt|\breceipt\b|\bresit\b|invoice/i, cat: /warrant|receipt/i, t: 'Receipt' },
+];
+const MON = { jan: 1, feb: 2, mar: 3, mac: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, ogo: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dis: 12 };
+const BANKS = /\b(maybank|cimb|public bank|rhb|hong leong|ambank|bank islam|bank rakyat|bsn|affin|alliance bank|uob|ocbc|hsbc|standard chartered|agrobank|mbsb)\b/i;
+function guessDoc(text) {
+  const kind = KINDS.find(x => x.re.test(text)); if (!kind) return null;
+  const c = S.cats.find(x => kind.cat.test(x.Name)), pad = n => String(n).padStart(2, '0');
+  // month + year ("May 2025", "Mei 2025"), else a full date yyyy-mm-dd or dd/mm/yyyy
+  let y = '', m = '', dd = '';
+  const mw = text.match(/\b(jan|feb|mac|mar|apr|mei|may|jun|jul|ogo|aug|sep|okt|oct|nov|dis|dec)[a-z]*\.?[\s,/-]*((?:19|20)\d\d)\b/i);
+  const di = text.match(/\b((?:19|20)\d\d)-(\d\d)-(\d\d)\b/), dn = text.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d\d)\b/);
+  // yearly docs (EA, tax) name the tax year in words, so their own printed date wins
+  if (mw && !(kind.yearly && (di || dn))) { m = MON[mw[1].toLowerCase().slice(0, 3)]; y = mw[2]; }
+  else if (di) { y = di[1]; m = +di[2]; dd = +di[3]; }
+  else if (dn && +dn[2] <= 12) { y = dn[3]; m = +dn[2]; dd = +dn[1]; }
+  // EA form for 2025 is issued in 2026, so prefer the stated year
+  const yr = kind.yearly ? ((text.match(/(?:year|tahun)[^\n]{0,40}?\b((?:19|20)\d\d)\b/i) || [])[1] || (y ? String(y - (kind.k === 'ea' ? 1 : 0)) : '')) : '';
+  const bank = (text.match(BANKS) || [])[1], co = (text.match(/^[ \t]*([A-Z0-9][A-Za-z0-9&.,'()\- ]{1,60}?\b(?:SDN\.?\s*BHD|BERHAD|BHD)\.?)/im) || [])[1];
+  const Issuer = (kind.k === 'statement' && bank ? bank.replace(/\b\w/g, l => l.toUpperCase()) : (co || bank || '')).trim().replace(/\s+/g, ' ');
+  const Title = kind.monthly ? (m ? `${kind.t} ${monthName(y + '-' + pad(m))}` : '') : kind.yearly ? (yr ? `${kind.t} ${yr}` : '') : `${kind.t}${Issuer ? ' – ' + Issuer : ''}`;
+  return { kind: kind.k, structured: !!(kind.monthly || kind.yearly), Category: c ? c.Name : '', Title, Issuer, IssueDate: y && m ? `${y}-${pad(m)}-${pad(dd || 1)}` : '', tag: kind.tag || (kind.monthly ? kind.k : '') };
+}
+// a title worth replacing: empty, the default "Category – Owner", or a file / camera name
+const messyTitle = d => !d.Title || S.cats.some(c => d.Title === `${c.Name} – ${d.Owner || 'Me'}`) || /\.(pdf|jpe?g|png|heic)$|^(scan|img|doc|document|cam|whatsapp|file|download)|_|\d{6,}/i.test(d.Title);
+async function autoFill(blob) {
+  const f = S.form; let g; try { g = guessDoc(await pdfText(blob)); } catch (e) { return; }
+  if (!g || S.form !== f || f.doc.Title) return;
+  const d = f.doc;
+  if (g.Category && d.Category !== g.Category) { if (d.Issuer === ISSUERS[d.Category]) d.Issuer = ''; d.Category = g.Category; f.encrypt = encDefault(d.Category); }
+  if (g.Title) d.Title = g.Title;
+  ['Issuer', 'IssueDate'].forEach(k => { if (g[k] && !d[k]) d[k] = g[k]; });
+  if (g.tag && !splitTags(d.Tags).includes(g.tag)) d.Tags = [d.Tags, g.tag].filter(Boolean).join(', ');
+  render({ force: true }); toast('Filled in from the PDF – check before saving');
+}
+async function tidyFromPdfs() {
+  const docs = docList().filter(d => isLive(d) && !d.Encrypted && d.LinkedApp !== 'ledger' && (d.Files || []).some(f => isPdf(f) && !f.enc));
+  const s = sheet(`<h2>Tidy up from PDFs</h2><p class="small muted" id="tdS">Reading 0/${docs.length}…</p><div id="tdL"></div>
+    <div class="btns" style="margin-top:14px"><button class="btn" data-close>Close</button><button class="btn primary" id="tdGo" disabled>Apply</button></div>`, { focus: false });
+  const out = []; let skipped = 0;
+  for (const [i, d] of docs.entries()) {
+    if (!s.el.isConnected) return;
+    $('#tdS', s.el).textContent = `Reading ${i + 1}/${docs.length}…`;
+    try {
+      const g = guessDoc(await pdfText((await getFile(d.Files.find(f => isPdf(f) && !f.enc))).blob)); if (!g) { skipped++; continue; }
+      const ch = {};
+      // structured titles (payslip/statement/EA) always win; others only replace a messy title
+      if (g.Title && g.Title !== d.Title && (g.structured || messyTitle(d))) ch.Title = g.Title;
+      if (g.Category && g.Category !== d.Category) ch.Category = g.Category;
+      ['Issuer', 'IssueDate'].forEach(k => { if (g[k] && !d[k]) ch[k] = g[k]; });
+      if (Object.keys(ch).length) out.push({ d, ch });
+    } catch (e) { if (e.message === 'Could not load the PDF reader') { $('#tdS', s.el).textContent = e.message + ' – check the connection.'; return; } skipped++; }
+  }
+  const sk = skipped ? ` ${skipped} couldn't be read (scans or locked PDFs).` : '';
+  $('#tdS', s.el).textContent = out.length ? `${out.length} to tidy. Untick any you want to keep as they are.${sk}` : `Everything looks tidy.${sk}`;
+  $('#tdL', s.el).innerHTML = out.length ? `<div class="list" style="max-height:50vh;overflow:auto">${out.map(({ d, ch }, i) => `<label class="item"><input type="checkbox" data-i="${i}" checked style="margin-right:10px">
+    <div class="grow" style="min-width:0"><div class="t ellipsis">${esc(ch.Title || d.Title)}</div><div class="s">${[ch.Title ? `was “${esc(d.Title)}”` : '', ch.Category ? `${esc(d.Category)} → <b>${esc(ch.Category)}</b>` : '', ch.Issuer ? 'issuer ' + esc(ch.Issuer) : '', ch.IssueDate ? 'dated ' + esc(ch.IssueDate) : ''].filter(Boolean).join(' · ')}</div></div></label>`).join('')}</div>` : '';
+  const go = $('#tdGo', s.el); go.disabled = !out.length;
+  go.onclick = () => {
+    const pick = $$('[data-i]:checked', s.el).map(x => out[+x.dataset.i]);
+    pick.forEach(({ d, ch }) => saveLocal(Object.assign({}, d, ch))); s.close();
+    toast(`Tidied ${pick.length} – Drive files are renamed on the next sync`);
+  };
 }
 afterRender.browse = () => {
   const b = S.ui.browse; const save = () => { LS.set('ui', { browse: b }); render(); };
-  $$('[data-cat]').forEach(el => el.onclick = () => { b.cat = el.dataset.cat; save(); });
+  $$('[data-cat]').forEach(el => el.onclick = () => { b.cat = el.dataset.cat; if (/finance|tax|employ/i.test(b.cat)) b.sort = 'group'; save(); });
   [['fOwner', 'owner'], ['fStatus', 'status'], ['fTag', 'tag'], ['fYear', 'year'], ['fSort', 'sort']].forEach(([id, k]) => $('#' + id).onchange = e => { b[k] = e.target.value; save(); });
   $('#viewToggle').onclick = () => { b.view = b.view === 'grid' ? 'list' : 'grid'; save(); };
+  const tp = $('#taxPack'); if (tp) tp.onclick = taxPack;
+  $$('[data-send]').forEach(el => el.onclick = () => { const ids = el.dataset.send.split(','); sendDocs(ids.map(id => S.docs[id]).filter(Boolean), el.dataset.title); });
   const on = $('.chip.on[data-cat]'); if (on && on.dataset.cat) on.scrollIntoView({ inline: 'center', block: 'nearest' });
 };
 /* ============================== 8. document ============================== */
@@ -1397,6 +1538,7 @@ function addLocalFile(blob, name, mime) {
   const item = { local: true, blob, name, mime: mime || blob.type || 'application/octet-stream' };
   if (/^image\//.test(item.mime)) item.thumb = URL.createObjectURL(blob);
   S.form.files.push(item); S.form.touched = true; renderFileList();
+  if (S.form.mode === 'add' && !S.form.doc.Title && isPdf(item)) autoFill(blob);
 }
 afterRender.add = afterRender.edit = afterRender.renew = () => {
   const f = S.form; if (!f) return; const form = $('#docForm');
@@ -1711,6 +1853,7 @@ function viewSettings() {
   <div class="section" style="margin-top:0"><div class="hd"><h2>Bridge</h2></div><div class="list">
     ${set('Status', esc(S.syncErr || (S.lastSync ? 'Synced ' + ago(new Date(S.lastSync).toISOString()) : 'Not synced yet')) + (pend ? ` · ${pend} change${pend > 1 ? 's' : ''} waiting` : ''), '<span class="muted small">Sync</span>', 'id="sSync"')}
     ${set('Run checks', 'Bridge, sign-in, Sheet, Drive, Calendar, triggers, this device', '', 'id="sChecks"')}
+    ${set('Tidy up from PDFs', 'Read each PDF and suggest a clean title and the right category', '', 'id="sTidy"')}
     ${S.meta.sheetUrl ? `<a class="item" href="${esc(S.meta.sheetUrl)}" target="_blank" rel="noopener"><div class="grow"><div class="t">Open “Vault Data” Sheet</div><div class="s">The master index</div></div><span class="muted">↗</span></a>` : ''}
     ${S.meta.folderUrl ? `<a class="item" href="${esc(S.meta.folderUrl)}" target="_blank" rel="noopener"><div class="grow"><div class="t">Open Vault folder in Drive</div></div><span class="muted">↗</span></a>` : ''}
     ${set('Signed in', esc(S.session ? S.session.email : 'Not signed in'), '<span class="muted small">Sign out</span>', 'id="sOut"')}
@@ -1731,8 +1874,8 @@ function viewSettings() {
     ${S.people.map(p => `<button class="item" data-person="${esc(p.Name)}"><span class="cicon sm" style="background:${esc(p.Colour)}33;color:${esc(p.Colour)}">${esc((p.Name || '?')[0])}</span><div class="grow"><div class="t">${esc(p.Name)}</div><div class="s">${esc(p.Relationship || '')}</div></div><span class="muted">›</span></button>`).join('')}
   </div></div>
   <div class="section"><div class="hd"><h2>Linked apps</h2></div><div class="list">
-    ${['garage', 'ledger', 'flow'].map(a => set(a[0].toUpperCase() + a.slice(1), links[a] && links[a].url ? 'Connected' + (a === 'flow' && links[a].tasks ? ' · creates renewal tasks' : '') : a === 'garage' ? 'Link car documents by car' : a === 'ledger' ? 'New payslips appear here by themselves' : 'Renewal tasks (#personal !high)', '', `data-link="${a}"`)).join('')}
-    ${links.ledger && links.ledger.url ? set('Import from Ledger', 'Add any payslip it missed (no duplicate files)', '', 'id="sLedger"') : ''}
+    ${['garage', 'ledger', 'flow'].map(a => set(a[0].toUpperCase() + a.slice(1), links[a] && links[a].url ? 'Connected' + (a === 'flow' && links[a].tasks ? ' · creates renewal tasks' : '') : a === 'garage' ? 'Link car documents by car' : a === 'ledger' ? 'Payslips, statements and warranty receipts appear here by themselves' : 'Renewal tasks (#personal !high)', '', `data-link="${a}"`)).join('')}
+    ${links.ledger && links.ledger.url ? set('Import from Ledger', 'Add anything it missed (no duplicate files)', '', 'id="sLedger"') : ''}
   </div></div>
   <div class="section"><div class="hd"><h2>Backup & recovery</h2></div><div class="list">
     ${set('Backup now', 'Daily JSON to Drive › Vault/Backups (last 30). Last: ' + esc(S.meta.lastBackup ? ago(S.meta.lastBackup) : 'never'), '', 'id="sBackup"')}
@@ -1754,6 +1897,7 @@ afterRender.settings = () => {
   const on = (id, fn) => { const el = $('#' + id); if (el) el.onclick = fn; };
   on('sSync', () => sync({ full: true, quiet: false }));
   on('sChecks', runChecks);
+  on('sTidy', tidyFromPdfs);
   on('sConn', () => showConnect(true));
   on('sOut', forgetDevice);
   on('sPin', () => Lock.changePin());
@@ -2056,39 +2200,52 @@ function normItem(it) {
   };
 }
 const listRows = r => r.items || r.data || r.rows || r.cars || r.transactions || r.tasks || [];
-// Ledger has no `list`; its read-only `read` returns everything, and we take the payslips.
-// ids use Ledger's own "p:<id>" form, the same one its "Save document to Vault" button sends.
-const ledgerPayslips = r => ((r.data || {}).pay || []).map(p => {
-  const when = /^\d{4}-\d{2}/.test(p.date || '') ? new Date(p.date.slice(0, 7) + '-15').toLocaleString('en', { month: 'long', year: 'numeric' }) : '';
-  return { id: 'p:' + p.id, label: ['Payslip', when].filter(Boolean).join(' '), employer: String(p.employer || '').trim(), sub: [p.date, p.employer].filter(Boolean).join(' · '),
-    date: String(p.date || '').slice(0, 10), files: (p.att || []).filter(a => a && a.id), driveId: ((p.att || [])[0] || {}).id || '', mime: '' };
-});
+// Ledger has no `list`; its read-only `read` returns everything. We take payslips, bank statements and warranty receipts.
+// ids: payslips use Ledger's own "p:<id>" (same as its "Save document to Vault" button), records use the bare record id.
+const monthName = ym => /^\d{4}-\d{2}/.test(ym || '') ? new Date(ym.slice(0, 7) + '-15').toLocaleString('en', { month: 'long', year: 'numeric' }) : '';
+function ledgerItems(r) {
+  const d = r.data || {}, name = (list, id) => ((d[list] || []).find(x => x.id === id) || {}).name || '';
+  const files = att => (att || []).filter(a => a && a.id);
+  const pay = (d.pay || []).map(p => ({ id: 'p:' + p.id, kind: 'payslip', label: ['Payslip', monthName(p.date)].filter(Boolean).join(' '), issuer: String(p.employer || '').trim(),
+    date: String(p.date || '').slice(0, 10), files: files(p.att) }));
+  const stm = (d.stm || []).filter(x => x.fid).map(x => { const m = x.month || String(x.from || '').slice(0, 7);
+    return { id: 'stm:' + x.id, kind: 'statement', label: ['Statement', monthName(m)].filter(Boolean).join(' '), issuer: name('accs', x.acc), date: m ? m + '-01' : '', files: [{ id: x.fid, name: x.name }] }; });
+  const wty = (d.tx || []).filter(t => t.wty && files(t.att).length).map(t => ({ id: String(t.id), kind: 'receipt', label: t.desc || 'Receipt', issuer: name('shops', t.shop),
+    date: String(t.date || '').slice(0, 10), expiry: String(t.wty).slice(0, 10), files: files(t.att) }));
+  return pay.concat(stm, wty).map(i => Object.assign(i, { sub: [i.date, i.issuer].filter(Boolean).join(' · '), driveId: (i.files[0] || {}).id || '', mime: '' }));
+}
+const catFor = kind => { const want = kind === 'receipt' ? /warrant|receipt/i : /finance|tax/i; return (S.cats.find(c => want.test(c.Name)) || S.cats.find(c => /finance|tax/i.test(c.Name)) || S.cats[0] || {}).Name || ''; };
 async function linkedList(app) {
   const l = (S.meta.links || {})[app]; if (!l || !l.url) throw new Error('Set up ' + app + ' in Settings › Linked apps');
   const r = await api(app === 'ledger' ? 'read' : 'list', {}, { url: l.url, key: l.key, timeout: 60000 });
-  return (app === 'ledger' ? ledgerPayslips(r) : listRows(r).map(normItem)).filter(x => x.id);
+  return (app === 'ledger' ? ledgerItems(r) : listRows(r).map(normItem)).filter(x => x.id);
 }
-function ledgerDoc(i, cat, owner) {
-  return Object.assign(EMPTY_DOC(), { ID: 'dl' + i.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 36), Title: i.label, Category: cat, Owner: owner, Issuer: i.employer || '',
-    IssueDate: /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : '', Tags: 'payslip ledger', LinkedApp: 'ledger', LinkedID: i.id, Created: new Date().toISOString(),
-    Files: (i.files || [{ id: i.driveId, name: i.label }]).map(f => ({ driveId: f.id, name: f.name || i.label, mime: i.mime || '', size: 0, ref: true })) });
+function ledgerDoc(i, owner) {
+  return Object.assign(EMPTY_DOC(), { ID: 'dl' + i.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 36), Title: i.label, Category: catFor(i.kind), Owner: owner, Issuer: i.issuer || '',
+    IssueDate: /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : '', ExpiryDate: i.expiry && /^\d{4}-\d{2}-\d{2}$/.test(i.expiry) ? i.expiry : '',
+    Tags: i.kind + (i.kind === 'receipt' ? ', warranty' : '') + ', ledger', LinkedApp: 'ledger', LinkedID: i.id, Created: new Date().toISOString(),
+    Files: i.files.map(f => ({ driveId: f.id, name: f.name || i.label, mime: '', size: 0, ref: true })) });
 }
-// New Ledger payslips appear in Vault by themselves: checked after a sync, at most every 30 min.
+// New Ledger payslips, statements and warranty receipts appear in Vault by themselves: checked after a sync, at most every 30 min.
 async function autoLedger(force) {
   const l = (S.meta.links || {}).ledger; if (!l || !l.url || !navigator.onLine) return;
   if (!force && Date.now() - LS.get('ledgerAt', 0) < 30 * 60e3) return;
   LS.set('ledgerAt', Date.now());
-  // shortcut: "seen" is per device, so a payslip deleted in Vault can come back on another device; add a server-side skip list if that bites
   const seen = new Set(LS.get('ledgerSeen', [])); docList().forEach(d => d.LinkedApp === 'ledger' && seen.add(d.LinkedID));
+  // deleted in Vault on any device stays deleted: the bridge lists linked items in its _Deleted tab
+  try { ((await api('linkSkips')).ids || []).forEach(x => x.startsWith('ledger|') && seen.add(x.slice(7))); } catch (e) { if (!isNetErr(e) && e.code !== 'unknown_action') return; }
   let items; try { items = await linkedList('ledger'); } catch (e) { return; }
   // tidy payslips added before employer moved to Issuer: "Payslip May 2025 · ACME" → "Payslip May 2025", Issuer ACME
   items.forEach(i => { const d = docList().find(x => x.LinkedApp === 'ledger' && x.LinkedID === i.id);
-    if (d && !d.Issuer && i.employer) { d.Issuer = i.employer; if (d.Title === i.label + ' · ' + i.employer) d.Title = i.label; saveLocal(d); } });
+    if (!d) return; let ch = 0;
+    if (!d.Issuer && i.issuer) { d.Issuer = i.issuer; if (d.Title === i.label + ' · ' + i.issuer) d.Title = i.label; ch = 1; }
+    if (d.Tags === 'payslip ledger') { d.Tags = 'payslip, ledger'; ch = 1; } // v2.3 saved one space-joined tag
+    if (ch) saveLocal(d); });
   const add = items.filter(i => i.driveId && !seen.has(i.id) && !S.docs[ledgerDoc(i).ID]);
-  const cat = (S.cats.find(c => c.Name === 'Finance & Tax') || S.cats[0] || {}).Name || '', owner = (S.people[0] || {}).Name || '';
-  add.forEach(i => { seen.add(i.id); saveLocal(ledgerDoc(i, cat, owner)); });
+  const owner = (S.people[0] || {}).Name || '';
+  add.forEach(i => { seen.add(i.id); saveLocal(ledgerDoc(i, owner)); });
   LS.set('ledgerSeen', [...seen]);
-  if (add.length) toast(`${add.length} new payslip${add.length === 1 ? '' : 's'} from Ledger`);
+  if (add.length) toast(`${add.length} new from Ledger`);
 }
 async function pickLinked(app, cb) {
   const s = sheet(`<h2>Pick from ${esc(app)}</h2><input class="in" id="lkQ" placeholder="Filter" style="margin-top:8px"><div id="lkL" class="small muted" style="margin-top:10px">Loading…</div><button class="btn block" style="margin-top:14px" data-close>Close</button>`, { focus: false });
@@ -2118,8 +2275,7 @@ function editLink(app) {
 }
 async function importLedger() {
   const s = sheet(`<h2>Import from Ledger</h2><p class="small muted">Only items with a Drive file are shown. Vault stores the Drive ID as a read-only reference — no file is copied or moved.</p>
-    <div class="grid2"><label class="f"><span>Category</span><select class="in" id="liCat">${S.cats.map(c => `<option ${c.Name === 'Finance & Tax' ? 'selected' : ''}>${esc(c.Name)}</option>`).join('')}</select></label>
-    <label class="f"><span>Owner</span><select class="in" id="liOwn">${S.people.map(p => `<option>${esc(p.Name)}</option>`).join('')}</select></label></div>
+    <div class="grid2"><label class="f"><span>Owner</span><select class="in" id="liOwn">${S.people.map(p => `<option>${esc(p.Name)}</option>`).join('')}</select></label></div>
     <div id="liL" class="small muted" style="margin-top:10px">Loading…</div>
     <div class="btns" style="margin-top:14px"><button class="btn" data-close>Close</button><button class="btn primary" id="liGo" disabled>Import selected</button></div>`, { focus: false });
   try {
@@ -2129,7 +2285,7 @@ async function importLedger() {
     s.el.addEventListener('change', () => { $('#liGo', s.el).disabled = !$$('[data-n]:checked', s.el).length; });
     $('#liGo', s.el).onclick = () => {
       const chosen = $$('[data-n]:checked', s.el).map(c => items[+c.dataset.n]);
-      chosen.forEach(i => saveLocal(ledgerDoc(i, $('#liCat', s.el).value, $('#liOwn', s.el).value)));
+      chosen.forEach(i => saveLocal(ledgerDoc(i, $('#liOwn', s.el).value)));
       s.close(); toast(`Imported ${chosen.length} reference${chosen.length === 1 ? '' : 's'} from Ledger`);
     };
   } catch (e) { $('#liL', s.el).textContent = errText(e); }
