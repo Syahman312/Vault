@@ -87,6 +87,9 @@ nav.tabs .badge{position:absolute;top:8px;left:calc(50% + 6px);background:var(--
 .section > .hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .section > .hd h2{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
 .list{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.grp{margin-bottom:8px}.grp>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 6px;font-weight:600;border-radius:10px}
+.grp>summary::-webkit-details-marker{display:none}.grp>summary::before{content:'›';display:inline-block;width:14px;color:var(--accent);font-size:20px;line-height:1;transition:transform .2s}
+.grp[open]>summary::before{transform:rotate(90deg)}.grp>summary:focus-visible{outline:2px solid var(--accent)}.grp .grp{margin:0 0 6px 18px}.grp .grp>summary{font-weight:500;color:var(--muted,inherit)}
 .item{display:flex;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid var(--line);width:100%;text-align:left;min-height:60px}
 .list > .item:nth-child(n+16){content-visibility:auto;contain-intrinsic-size:auto 64px}
 .item:first-child{border-top:0}
@@ -378,7 +381,7 @@ body.dragging .drop{display:block;border-color:var(--accent);color:var(--accent)
    7 browse · 8 document · 9 expiring · 10 add/edit/renew · 11 scan/pdf
    12 viewer · 13 settings · 14 lock · 15 linked apps · 16 boot
    ========================================================================== */
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 /* ============================== 1. utils ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -781,7 +784,7 @@ function expiryPill(d) {
   return `<span class="pill ${expiryTone(n, leadOf(d))}">${esc(relDays(n))}</span>`;
 }
 function docItem(d) {
-  const sub = [d.Owner, d.Category, d.ExpiryDate ? 'exp ' + fmtDate(d.ExpiryDate) : ''].filter(Boolean).map(esc).join(' · ');
+  const sub = [d.Owner, d.Issuer || d.Category, d.ExpiryDate ? 'exp ' + fmtDate(d.ExpiryDate) : ''].filter(Boolean).map(esc).join(' · ');
   return `<a class="item" href="${docHref(d)}">${catIcon(d.Category)}
     <div class="grow"><div class="t ellipsis">${d.Pinned ? '★ ' : ''}${esc(d.Title)}${d.Encrypted ? ' 🔒' : ''}${d._local ? ' <span class="pill gold">pending</span>' : ''}</div><div class="s ellipsis">${sub}</div></div>${expiryPill(d)}</a>`;
 }
@@ -985,6 +988,7 @@ function viewBrowse(r) {
     expiry: (x, y) => (x.ExpiryDate || '9999').localeCompare(y.ExpiryDate || '9999') || x.Title.localeCompare(y.Title),
     title: (x, y) => x.Title.localeCompare(y.Title),
     updated: (x, y) => (y.Updated || '').localeCompare(x.Updated || ''),
+    group: (x, y) => (x.Issuer || '\uffff').localeCompare(y.Issuer || '\uffff') || (y.IssueDate || y.Created || '').localeCompare(x.IssueDate || x.Created || ''),
   };
   docs.sort(sorts[b.sort] || sorts.expiry);
   const sel = (id, label, cur, opts) => `<select class="in" id="${id}" aria-label="${label}"><option value="">${label}</option>${opts.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(t)}</option>`; }).join('')}</select>`;
@@ -998,10 +1002,19 @@ function viewBrowse(r) {
     ${sel('fYear', 'Any year', b.year, years)}
   </div>
   <div class="row" style="margin:12px 0 10px"><span class="small muted grow">${docs.length} document${docs.length === 1 ? '' : 's'}</span>
-    <select class="in" id="fSort" style="width:auto;height:38px"><option value="expiry" ${b.sort === 'expiry' ? 'selected' : ''}>Sort: expiry</option><option value="title" ${b.sort === 'title' ? 'selected' : ''}>Sort: title</option><option value="updated" ${b.sort === 'updated' ? 'selected' : ''}>Sort: updated</option></select></div>
+    <select class="in" id="fSort" style="width:auto;height:38px"><option value="expiry" ${b.sort === 'expiry' ? 'selected' : ''}>Sort: expiry</option><option value="title" ${b.sort === 'title' ? 'selected' : ''}>Sort: title</option><option value="updated" ${b.sort === 'updated' ? 'selected' : ''}>Sort: updated</option><option value="group" ${b.sort === 'group' ? 'selected' : ''}>Group: issuer · year</option></select></div>
   ${!docs.length ? `<div class="card empty"><div class="big">🗂️</div>Nothing here yet.<br><a class="btn primary" style="margin-top:14px" href="#add${b.cat ? '?cat=' + encodeURIComponent(b.cat) : ''}">Add a document</a></div>`
     : b.view === 'grid' ? `<div class="gridv">${docs.map(d => `<a class="gcard" href="${docHref(d)}">${catIcon(d.Category)}<div class="t">${d.Pinned ? '★ ' : ''}${esc(d.Title)}${d.Encrypted ? ' 🔒' : ''}</div><div class="small muted ellipsis">${esc(d.Owner || '')}</div><div style="margin-top:auto">${expiryPill(d) || `<span class="tiny dim">${esc(ago(d.Updated))}</span>`}</div></a>`).join('')}</div>`
-    : `<div class="list">${docs.map(docItem).join('')}</div>`}`;
+    : b.sort === 'group' ? groupedList(docs) : `<div class="list">${docs.map(docItem).join('')}</div>`}`;
+}
+// Issuer (e.g. employer), then year inside it, newest first. The first issuer and its newest year start open.
+function groupedList(docs) {
+  const by = new Map(); // Map keeps sort order; a plain object would put "2024" before "2025"
+  docs.forEach(d => { const iss = d.Issuer || 'No issuer', yr = (d.IssueDate || d.Created || '').slice(0, 4) || 'No date';
+    if (!by.has(iss)) by.set(iss, new Map()); const ys = by.get(iss); if (!ys.has(yr)) ys.set(yr, []); ys.get(yr).push(d); });
+  const cnt = n => `<span class="tiny dim">${n}</span>`;
+  return [...by].map(([iss, ys], i) => `<details class="grp" ${i ? '' : 'open'}><summary>${esc(iss)} ${cnt([...ys.values()].reduce((a, l) => a + l.length, 0))}</summary>
+    ${[...ys].map(([yr, l], j) => `<details class="grp" ${i || j ? '' : 'open'}><summary>${esc(yr)} ${cnt(l.length)}</summary><div class="list">${l.map(docItem).join('')}</div></details>`).join('')}</details>`).join('');
 }
 afterRender.browse = () => {
   const b = S.ui.browse; const save = () => { LS.set('ui', { browse: b }); render(); };
@@ -2047,7 +2060,7 @@ const listRows = r => r.items || r.data || r.rows || r.cars || r.transactions ||
 // ids use Ledger's own "p:<id>" form, the same one its "Save document to Vault" button sends.
 const ledgerPayslips = r => ((r.data || {}).pay || []).map(p => {
   const when = /^\d{4}-\d{2}/.test(p.date || '') ? new Date(p.date.slice(0, 7) + '-15').toLocaleString('en', { month: 'long', year: 'numeric' }) : '';
-  return { id: 'p:' + p.id, label: ['Payslip', when, p.employer ? '· ' + p.employer : ''].filter(Boolean).join(' '), sub: [p.date, p.employer].filter(Boolean).join(' · '),
+  return { id: 'p:' + p.id, label: ['Payslip', when].filter(Boolean).join(' '), employer: String(p.employer || '').trim(), sub: [p.date, p.employer].filter(Boolean).join(' · '),
     date: String(p.date || '').slice(0, 10), files: (p.att || []).filter(a => a && a.id), driveId: ((p.att || [])[0] || {}).id || '', mime: '' };
 });
 async function linkedList(app) {
@@ -2056,7 +2069,7 @@ async function linkedList(app) {
   return (app === 'ledger' ? ledgerPayslips(r) : listRows(r).map(normItem)).filter(x => x.id);
 }
 function ledgerDoc(i, cat, owner) {
-  return Object.assign(EMPTY_DOC(), { ID: 'dl' + i.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 36), Title: i.label, Category: cat, Owner: owner,
+  return Object.assign(EMPTY_DOC(), { ID: 'dl' + i.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 36), Title: i.label, Category: cat, Owner: owner, Issuer: i.employer || '',
     IssueDate: /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : '', Tags: 'payslip ledger', LinkedApp: 'ledger', LinkedID: i.id, Created: new Date().toISOString(),
     Files: (i.files || [{ id: i.driveId, name: i.label }]).map(f => ({ driveId: f.id, name: f.name || i.label, mime: i.mime || '', size: 0, ref: true })) });
 }
@@ -2068,6 +2081,9 @@ async function autoLedger(force) {
   // shortcut: "seen" is per device, so a payslip deleted in Vault can come back on another device; add a server-side skip list if that bites
   const seen = new Set(LS.get('ledgerSeen', [])); docList().forEach(d => d.LinkedApp === 'ledger' && seen.add(d.LinkedID));
   let items; try { items = await linkedList('ledger'); } catch (e) { return; }
+  // tidy payslips added before employer moved to Issuer: "Payslip May 2025 · ACME" → "Payslip May 2025", Issuer ACME
+  items.forEach(i => { const d = docList().find(x => x.LinkedApp === 'ledger' && x.LinkedID === i.id);
+    if (d && !d.Issuer && i.employer) { d.Issuer = i.employer; if (d.Title === i.label + ' · ' + i.employer) d.Title = i.label; saveLocal(d); } });
   const add = items.filter(i => i.driveId && !seen.has(i.id) && !S.docs[ledgerDoc(i).ID]);
   const cat = (S.cats.find(c => c.Name === 'Finance & Tax') || S.cats[0] || {}).Name || '', owner = (S.people[0] || {}).Name || '';
   add.forEach(i => { seen.add(i.id); saveLocal(ledgerDoc(i, cat, owner)); });
