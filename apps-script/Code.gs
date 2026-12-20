@@ -12,7 +12,7 @@
  * Link key:   run `rotateLinkKey` (read-only key for Garage / Ledger / Flow).
  */
 
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
 
 const CFG = {
   SHEET_NAME: 'Vault Data',
@@ -958,6 +958,13 @@ const ACTIONS = {
   renewDoc: function (b) { return renewDoc_(b); },
   deleteDoc: function (b) { return deleteDoc_(String(b.id || '')); },
   restoreDoc: function (b) { return { doc: restoreDoc_(String(b.id || '')) }; },
+
+  // Linked items (app|id) deleted in Vault, so auto-import from Ledger doesn't bring them back on any device.
+  linkSkips: function () {
+    return { ids: readTab_('_Deleted').rows.filter(function (r) { return !r.Restored; }).map(function (r) {
+      try { const x = JSON.parse(r.Row); return x.LinkedApp ? x.LinkedApp + '|' + x.LinkedID : ''; } catch (e) { return ''; }
+    }).filter(String) };
+  },
 
   listTrash: function () {
     const cutoff = Date.now() - CFG.TRASH_DAYS * 86400000;

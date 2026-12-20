@@ -146,11 +146,16 @@ Vault also understands `ID / carId / txnId / taskId`, `name / description / merc
   give Garage Vault's URL plus the **link key** and call
   `{ "action": "list", "key": "<link key>", "filter": { "linkedApp": "garage", "linkedId": "<carId>" } }`.
   This returns title, category, issue and expiry dates and status, but **never document numbers or files**.
-- **Ledger** (payslips): in Ledger's script set `VIEW_KEY` at the top to a long random text and deploy a new version.
+- **Ledger** (payslips, bank statements, warranty receipts): in Ledger's script set `VIEW_KEY` at the top to a long random text and deploy a new version.
   In Vault, **Settings → Linked apps → Ledger**: Ledger's web-app URL + that VIEW_KEY → **Test** → **Save**.
-  From then on, every payslip with a file in Ledger shows up in Vault by itself (checked after a sync, at most every
-  30 minutes; pull to sync to check now), filed under *Finance & Tax* and tagged `payslip`. **Import from Ledger** adds any
-  it missed. Vault stores only the Drive ID (`ref: true`) and never moves, renames or deletes Ledger's files.
+  From then on, Ledger items with a file show up in Vault by themselves (checked after a sync, at most every
+  30 minutes; pull to sync to check now): payslips (under the employer) and statements (under the account) in *Finance & Tax*,
+  receipts with a warranty date in *Warranty & Receipts* with that expiry. **Import from Ledger** adds any it missed.
+  Vault stores only the Drive ID (`ref: true`) and never moves, renames or deletes Ledger's files.
+  An item you delete in Vault stays deleted on every device (needs Vault's bridge v2.2.0 — paste the new `Code.gs`,
+  then **Deploy → Manage deployments → Edit → New version**).
+  In *Finance & Tax*, **Group: issuer · year** shows a **📤 Send latest 3** button per employer/bank and flags missing months;
+  **🧾 Tax pack** gathers one year's tax-related documents to share or download for e-Filing.
 - **Flow**: turn on **Create renewal tasks**. When a doc gets or changes an expiry date, Vault sends
   `{ "action": "add", "key": "<Flow key>", "task": { "title": "🔐 Renew: …", "text": "🔐 Renew: … #personal !high", "due": "YYYY-MM-DD", … } }`.
   If Flow's create action has a different name, change `FLOW_ADD_ACTION` near the top of section 15 in `index.html`.
