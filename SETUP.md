@@ -156,6 +156,18 @@ Vault also understands `ID / carId / txnId / taskId`, `name / description / merc
   then **Deploy → Manage deployments → Edit → New version**).
   In *Finance & Tax*, **Group: issuer · year** shows a **📤 Send latest 3** button per employer/bank and flags missing months;
   **🧾 Tax pack** gathers one year's tax-related documents to share or download for e-Filing.
+  *Employment* opens grouped by employer, then year (the Issuer, or the Employer field).
+
+### Reading PDFs
+
+Vault reads the text of a PDF (first two pages, on the device) to guess the category, a clean title
+(e.g. "Payslip May 2025", "EA Form 2025", "Statement October 2026"), the issuer and the date.
+- **Add**: attach a PDF to a new, untitled document and the form fills itself in. Check it, then save.
+- **Settings → Tidy up from PDFs**: reads every PDF already in Vault and lists suggested renames and category moves.
+  Untick any you want to keep, then **Apply**. On the next sync the bridge renames and moves your Drive files to match.
+  Ledger's files are never touched, and encrypted documents are skipped.
+- The reader (pdf.js) loads from cdnjs the first time it is needed. Scans, photos and password-protected PDFs have no
+  readable text and are skipped.
 - **Flow**: turn on **Create renewal tasks**. When a doc gets or changes an expiry date, Vault sends
   `{ "action": "add", "key": "<Flow key>", "task": { "title": "🔐 Renew: …", "text": "🔐 Renew: … #personal !high", "due": "YYYY-MM-DD", … } }`.
   If Flow's create action has a different name, change `FLOW_ADD_ACTION` near the top of section 15 in `index.html`.
